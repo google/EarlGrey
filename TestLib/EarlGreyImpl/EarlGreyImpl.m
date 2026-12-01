@@ -28,6 +28,7 @@
 #import "EarlGreyImpl+Private.h"
 #import "GREYElementInteractionErrorHandler.h"
 #import "GREYElementInteractionProxy.h"
+#import "GREYOrientationCompensation.h"
 #import "GREYRemoteExecutor.h"
 #import "GREYDefaultFailureHandler.h"
 #import "XCTestCase+GREYTest.h"
@@ -553,9 +554,15 @@ static BOOL DispatchInApp(NSString *URL, XCUIApplication *application, NSError *
 
 #if TARGET_OS_IOS
 
+// Tracks the most recent compensated XCUIDevice orientation so repeat rotations to an already
+// matching scene avoid rotating XCUIDevice away and triggering another 2s denial grace period.
+static GREYOrientationCompensationCache gCompensationCache = {UIInterfaceOrientationUnknown,
+                                                              UIDeviceOrientationUnknown};
+
 #if (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 160000)
 static const CFTimeInterval kUnsupportedOrientationWaitTimeout = 1.0;
 static const CFTimeInterval kGeometryDeniedGracePeriod = 2.0;
+static const CFTimeInterval kCompensatedOrientationWaitTimeout = 5.0;
 
 /**
  * Returns @c YES if @c scene and its active orientation-governing view controller support
@@ -636,6 +643,162 @@ static BOOL IsInterfaceOrientationSupportedByScene(UIWindowScene *scene,
   }
   return (supportedOrientations & targetMask) != 0;
 }
+
+/**
+ * Returns @c YES when @c scene is an iPad scene whose bounds do not fill @c scene.screen (such as
+ * Split View, Slide Over, or a non-fullscreen Stage Manager window).
+ */
+static BOOL IsSceneInPadSplitView(UIWindowScene *scene, UIDevice *currentDevice)
+    API_AVAILABLE(ios(16.0)) {
+  UIUserInterfaceIdiom idiom = currentDevice.userInterfaceIdiom;
+  if (idiom != UIUserInterfaceIdiomPad || !scene) {
+    return NO;
+  }
+  UIScreen *screen = scene.screen;
+  if (!screen) {
+    return NO;
+  }
+  CGSize sceneSize;
+#if (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 260000)
+  if (@available(iOS 26.0, *)) {
+    sceneSize = scene.effectiveGeometry.coordinateSpace.bounds.size;
+  } else
+#endif
+  {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    sceneSize = scene.coordinateSpace.bounds.size;
+#pragma clang diagnostic pop
+  }
+  return GREYIsSceneSizeInPadSplitView(idiom, sceneSize, screen.bounds.size);
+}
+
+/**
+ * Dispatches a scene geometry rotation request to @c interfaceOrientation, waits for completion or
+ * denial, and falls back to compensated @c XCUIDevice orientation when programmatic geometry
+ * updates are denied while the app supports @c interfaceOrientation.
+ *
+ * @return @c YES if execution completed without dispatch or idling failure, or @c NO otherwise
+ *         (with @c outSyncError populated if idling failed).
+ */
+static BOOL RequestAndWaitForSceneRotation(UIWindowScene *scene,
+                                           UIInterfaceOrientation interfaceOrientation,
+                                           XCUIDevice *sharedDevice, UIDevice *currentDevice,
+                                           BOOL appSupportsOrientation,
+                                           CFTimeInterval interactionTimeout,
+                                           NSError **outGeometryError, BOOL *outUsedCompensation,
+                                           GREYError **outSyncError) API_AVAILABLE(ios(16.0)) {
+  NSObject *errorLock = [[NSObject alloc] init];
+  __block NSError *geometryError = nil;
+  __block CFAbsoluteTime requestDeniedDeadline = 0;
+  void (^geometryErrorHandler)(NSString *, NSInteger, NSString *) =
+      ^(NSString *domain, NSInteger code, NSString *localizedDescription) {
+        if (!domain && code == 0 && !localizedDescription) {
+          return;
+        }
+        NSDictionary<NSErrorUserInfoKey, id> *userInfo =
+            localizedDescription ? @{NSLocalizedDescriptionKey : localizedDescription} : nil;
+        NSError *localErr =
+            [NSError errorWithDomain:(domain ?: @"UnknownDomain") code:code userInfo:userInfo];
+        @synchronized(errorLock) {
+          geometryError = localErr;
+        }
+      };
+  if (![GREY_REMOTE_CLASS_IN_APP(GREYUILibUtils) rotateWindowScene:scene
+                                            toInterfaceOrientation:interfaceOrientation
+                                                      errorHandler:geometryErrorHandler]) {
+    return NO;
+  }
+
+  GREYCondition *rotationWait = [GREYCondition
+      conditionWithName:@"Wait for scene geometry orientation"
+                  block:^BOOL {
+                    if (scene.effectiveGeometry.interfaceOrientation == interfaceOrientation) {
+                      return YES;
+                    }
+                    @synchronized(errorLock) {
+                      NSError *currentError = geometryError;
+                      if (currentError) {
+                        if (!GREYIsGeometryRequestDeniedError(currentError)) {
+                          return YES;
+                        }
+                        if (requestDeniedDeadline == 0) {
+                          requestDeniedDeadline =
+                              CFAbsoluteTimeGetCurrent() + kGeometryDeniedGracePeriod;
+                        } else if (CFAbsoluteTimeGetCurrent() >= requestDeniedDeadline) {
+                          return YES;
+                        }
+                      }
+                    }
+                    return NO;
+                  }];
+  CFTimeInterval waitTimeout = appSupportsOrientation
+                                   ? interactionTimeout
+                                   : MIN(interactionTimeout, kUnsupportedOrientationWaitTimeout);
+  (void)[rotationWait waitWithTimeout:waitTimeout pollInterval:0.1];
+
+  NSError *capturedGeometryError = nil;
+  @synchronized(errorLock) {
+    capturedGeometryError = geometryError;
+  }
+  if (outGeometryError) {
+    *outGeometryError = capturedGeometryError;
+  }
+
+  // In windowing modes that disallow programmatic geometry updates (e.g., unfolded foldable
+  // displays such as iPhone Duo, where the inner display's native orientation is rotated relative
+  // to XCUIDevice), compensate using the observed clockwise offset between XCUIDevice and the
+  // scene's effectiveGeometry.
+  if (GREYShouldAttemptOrientationCompensation(
+          scene.effectiveGeometry.interfaceOrientation, interfaceOrientation, capturedGeometryError,
+          appSupportsOrientation, IsSceneInPadSplitView(scene, currentDevice))) {
+    // Wait for any in-flight rotation triggered by [sharedDevice setOrientation:] to finish
+    // before sampling scene.effectiveGeometry.interfaceOrientation to compute the offset.
+    if (!GREYWaitForAppToIdleWithTimeoutAndError(interactionTimeout, outSyncError)) {
+      return NO;
+    }
+    if (scene.effectiveGeometry.interfaceOrientation != interfaceOrientation) {
+      UIDeviceOrientation priorDeviceOrientation = sharedDevice.orientation;
+      UIDeviceOrientation compensatedOrientation =
+          GREYCompensatedDeviceOrientationForTargetOrientation(
+              interfaceOrientation, priorDeviceOrientation,
+              scene.effectiveGeometry.interfaceOrientation);
+      if (compensatedOrientation != UIDeviceOrientationUnknown) {
+        [sharedDevice setOrientation:compensatedOrientation];
+        GREYCondition *compensatedWait =
+            [GREYCondition conditionWithName:@"Wait for compensated scene geometry orientation"
+                                       block:^BOOL {
+                                         return scene.effectiveGeometry.interfaceOrientation ==
+                                                interfaceOrientation;
+                                       }];
+        CFTimeInterval compensatedTimeout =
+            MIN(interactionTimeout, kCompensatedOrientationWaitTimeout);
+        BOOL didApplyCompensatedOrientation = NO;
+        if ([compensatedWait waitWithTimeout:compensatedTimeout pollInterval:0.1]) {
+          if (!GREYWaitForAppToIdleWithTimeoutAndError(interactionTimeout, outSyncError)) {
+            return NO;
+          }
+          if (scene.effectiveGeometry.interfaceOrientation == interfaceOrientation) {
+            GREYUpdateOrientationCompensationCache(&gCompensationCache, YES, interfaceOrientation,
+                                                   compensatedOrientation,
+                                                   UIDeviceOrientationUnknown);
+            if (outUsedCompensation) {
+              *outUsedCompensation = YES;
+            }
+            didApplyCompensatedOrientation = YES;
+          }
+        }
+        if (!didApplyCompensatedOrientation) {
+          [sharedDevice setOrientation:priorDeviceOrientation];
+          // Wait for the rollback rotation to settle so CreateRotationError and callers do not
+          // sample an unsettled scene state.
+          (void)GREYWaitForAppToIdleWithTimeoutAndError(interactionTimeout, nil);
+        }
+      }
+    }
+  }
+  return YES;
+}
 #endif  // (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 160000)
 
 /**
@@ -643,6 +806,8 @@ static BOOL IsInterfaceOrientationSupportedByScene(UIWindowScene *scene,
  * to match @c interfaceOrientation.
  *
  * @param interfaceOrientation           The target interface orientation.
+ * @param sharedDevice                   The XCUIDevice instance used to update hardware
+ * orientation.
  * @param currentDevice                  The remote UIDevice instance in the host application.
  * @param interactionTimeout             Maximum time in seconds to wait for scene rotation.
  * @param[out] outScene                  Populated with the active UIWindowScene on iOS 16+.
@@ -652,7 +817,7 @@ static BOOL IsInterfaceOrientationSupportedByScene(UIWindowScene *scene,
  * @return @c YES if the application rotated to @c interfaceOrientation, @c NO otherwise.
  */
 static BOOL RotateApplicationToOrientation(UIInterfaceOrientation interfaceOrientation,
-                                           UIDevice *currentDevice,
+                                           XCUIDevice *sharedDevice, UIDevice *currentDevice,
                                            CFTimeInterval interactionTimeout,
                                            UIWindowScene **outScene, NSError **outGeometryError,
                                            GREYError **outSyncErrorAfterRotation) {
@@ -706,80 +871,37 @@ static BOOL RotateApplicationToOrientation(UIInterfaceOrientation interfaceOrien
       }
     }
 
-    // Synchronizes access between the eDO callback thread and the test thread.
-    NSObject *errorLock = [[NSObject alloc] init];
-    __block NSError *geometryError = nil;
-    void (^geometryErrorHandler)(NSString *, NSInteger, NSString *) =
-        ^(NSString *domain, NSInteger code, NSString *localizedDescription) {
-          if (!domain && code == 0 && !localizedDescription) {
-            return;
-          }
-          NSDictionary<NSErrorUserInfoKey, id> *userInfo =
-              localizedDescription ? @{NSLocalizedDescriptionKey : localizedDescription} : nil;
-          NSError *localErr =
-              [NSError errorWithDomain:(domain ?: @"UnknownDomain") code:code userInfo:userInfo];
-          @synchronized(errorLock) {
-            geometryError = localErr;
-          }
-        };
-    if (![GREY_REMOTE_CLASS_IN_APP(GREYUILibUtils) rotateWindowScene:scene
-                                              toInterfaceOrientation:interfaceOrientation
-                                                        errorHandler:geometryErrorHandler]) {
-      return NO;
-    }
-
     BOOL appSupportsOrientation =
         IsInterfaceOrientationSupportedByScene(scene, interfaceOrientation, currentDevice);
-    __block CFAbsoluteTime requestDeniedDeadline = 0;
-    GREYCondition *rotationWait = [GREYCondition
-        conditionWithName:@"Wait for scene geometry orientation"
-                    block:^BOOL {
-                      if (scene.effectiveGeometry.interfaceOrientation == interfaceOrientation) {
-                        return YES;
-                      }
-                      @synchronized(errorLock) {
-                        if (geometryError) {
-                          BOOL isRequestDenied =
-                              [geometryError.domain isEqualToString:UISceneErrorDomain] &&
-                              geometryError.code == UISceneErrorCodeGeometryRequestDenied;
-                          if (!isRequestDenied) {
-                            return YES;
-                          }
-                          if (requestDeniedDeadline == 0) {
-                            requestDeniedDeadline =
-                                CFAbsoluteTimeGetCurrent() + kGeometryDeniedGracePeriod;
-                          } else if (CFAbsoluteTimeGetCurrent() >= requestDeniedDeadline) {
-                            return YES;
-                          }
-                        }
-                      }
-                      return NO;
-                    }];
-    CFTimeInterval waitTimeout = appSupportsOrientation
-                                     ? interactionTimeout
-                                     : MIN(interactionTimeout, kUnsupportedOrientationWaitTimeout);
-    (void)[rotationWait waitWithTimeout:waitTimeout pollInterval:0.1];
+    NSError *localGeometryError = nil;
+    BOOL usedCompensation = NO;
+    if (!RequestAndWaitForSceneRotation(scene, interfaceOrientation, sharedDevice, currentDevice,
+                                        appSupportsOrientation, interactionTimeout,
+                                        &localGeometryError, &usedCompensation,
+                                        outSyncErrorAfterRotation)) {
+      return NO;
+    }
 
     if (scene.effectiveGeometry.interfaceOrientation != interfaceOrientation &&
         !appSupportsOrientation &&
         IsInterfaceOrientationSupportedByScene(scene, interfaceOrientation, currentDevice)) {
-      @synchronized(errorLock) {
-        geometryError = nil;
-        requestDeniedDeadline = 0;
+      localGeometryError = nil;
+      if (!RequestAndWaitForSceneRotation(scene, interfaceOrientation, sharedDevice, currentDevice,
+                                          YES, interactionTimeout, &localGeometryError,
+                                          &usedCompensation, outSyncErrorAfterRotation)) {
+        return NO;
       }
-      (void)[GREY_REMOTE_CLASS_IN_APP(GREYUILibUtils) rotateWindowScene:scene
-                                                 toInterfaceOrientation:interfaceOrientation
-                                                           errorHandler:geometryErrorHandler];
-      (void)[rotationWait waitWithTimeout:interactionTimeout pollInterval:0.1];
     }
 
     if (scene.effectiveGeometry.interfaceOrientation != interfaceOrientation) {
-      @synchronized(errorLock) {
-        if (outGeometryError) {
-          *outGeometryError = geometryError;
-        }
+      if (outGeometryError) {
+        *outGeometryError = localGeometryError;
       }
       return NO;
+    }
+    if (!usedCompensation) {
+      GREYUpdateOrientationCompensationCache(&gCompensationCache, NO, interfaceOrientation,
+                                             sharedDevice.orientation, deviceOrientation);
     }
     if (currentDevice.orientation != deviceOrientation) {
       [currentDevice setOrientation:deviceOrientation animated:NO];
@@ -892,11 +1014,26 @@ static GREYError *CreateRotationError(UIInterfaceOrientation interfaceOrientatio
       CFTimeInterval interactionTimeout =
           GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration);
       if (GREYWaitForAppToIdleWithTimeoutAndError(interactionTimeout, &syncErrorBeforeRotation)) {
-        [sharedDevice setOrientation:deviceOrientation];
+        BOOL alreadyAtTargetOrientation = NO;
+#if (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 160000)
+        if (@available(iOS 16.0, *)) {
+          UIWindowScene *currentScene =
+              [GREY_REMOTE_CLASS_IN_APP(GREYUILibUtils) activeWindowScene];
+          alreadyAtTargetOrientation =
+              currentScene &&
+              currentScene.effectiveGeometry.interfaceOrientation == interfaceOrientation;
+        }
+#endif
+        if (GREYShouldSetXCUIDeviceOrientation(interfaceOrientation, deviceOrientation,
+                                               alreadyAtTargetOrientation, sharedDevice.orientation,
+                                               gCompensationCache)) {
+          GREYResetOrientationCompensationCache(&gCompensationCache);
+          [sharedDevice setOrientation:deviceOrientation];
+        }
         if (GREYWaitForAppToIdleWithTimeoutAndError(interactionTimeout, &syncErrorAfterRotation)) {
-          success = RotateApplicationToOrientation(interfaceOrientation, currentDevice,
-                                                   interactionTimeout, &scene, &geometryError,
-                                                   &syncErrorAfterRotation);
+          success = RotateApplicationToOrientation(interfaceOrientation, sharedDevice,
+                                                   currentDevice, interactionTimeout, &scene,
+                                                   &geometryError, &syncErrorAfterRotation);
         }
       }
     } @finally {

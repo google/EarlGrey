@@ -25,6 +25,9 @@
             <subviews>
                 <textField opaque="NO" clipsSubviews="YES" contentMode="scaleToFill" contentHorizontalAlignment="left" contentVerticalAlignment="center" borderStyle="roundedRect" placeholder="Info / Insets {top,left,bottom,right}" clearsOnBeginEditing="YES" minimumFontSize="17" translatesAutoresizingMaskIntoConstraints="NO" id="P3e-SN-PxX">
                     <rect key="frame" x="20" y="10" width="333" height="34"/>
+                    <constraints>
+                        <constraint firstAttribute="height" constant="34" id="P3e-ht-340"/>
+                    </constraints>
                     <fontDescription key="fontDescription" type="system" pointSize="14"/>
                     <textInputTraits key="textInputTraits"/>
                     <userDefinedRuntimeAttributes>

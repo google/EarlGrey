@@ -79,14 +79,18 @@
                     @"Error should include underlying geometry update error details.");
     GREYAssertEqual([XCUIDevice sharedDevice].orientation, UIDeviceOrientationLandscapeRight,
                     @"Device orientation should now be landscape right");
-    GREYAssertEqual(scene.effectiveGeometry.interfaceOrientation, UIInterfaceOrientationPortrait,
-                    @"Interface orientation should remain portrait");
+    GREYAssertTrue(UIInterfaceOrientationIsPortrait(scene.effectiveGeometry.interfaceOrientation),
+                   @"Interface orientation should remain portrait");
 
     error = nil;
     success = [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationPortrait error:&error];
     XCTAssertTrue(success, @"Rotation back to supported portrait orientation should succeed.");
     XCTAssertNil(error);
-    GREYAssertEqual([XCUIDevice sharedDevice].orientation, UIDeviceOrientationPortrait,
+    GREYAssertNotEqual([XCUIDevice sharedDevice].orientation, UIDeviceOrientationLandscapeRight,
+                       @"XCUIDevice orientation should be restored away from landscape right");
+    UIDeviceOrientation appDeviceOrientation =
+        [GREY_REMOTE_CLASS_IN_APP(UIDevice) currentDevice].orientation;
+    GREYAssertEqual(appDeviceOrientation, UIDeviceOrientationPortrait,
                     @"Device orientation should now be portrait");
     GREYAssertEqual(scene.effectiveGeometry.interfaceOrientation, UIInterfaceOrientationPortrait,
                     @"Interface orientation should remain portrait");
