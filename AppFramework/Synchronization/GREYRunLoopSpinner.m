@@ -17,7 +17,7 @@
 
 #include <float.h>  // IWYU pragma: no_include "__float_float.h"
 #include <limits.h>
-#include <stdatomic.h>
+#include <stdatomic.h>  // IWYU pragma: no_include "stdatomic.h"
 #include <stddef.h>
 
 #import "UIApplication+ActiveRunLoopMode.h"
@@ -223,7 +223,8 @@ static void (^gNoopTimerHandler)(CFRunLoopTimerRef timer) = ^(CFRunLoopTimerRef 
                             explicitDrainInMainRunLoop:(BOOL)explicitDrainInMainRunLoop
                                                forTime:(CFTimeInterval)time {
   NSString *activeMode = [self grey_activeRunLoopMode];
-  CFRunLoopTimerRef wakeUpTimer = [self grey_setupWakeUpTimerInMode:activeMode];
+  CFRunLoopTimerRef wakeUpTimer = [self grey_setupWakeUpTimerInMode:activeMode
+                                         explicitDrainInMainRunLoop:explicitDrainInMainRunLoop];
   __block atomic_int phaseState;
   atomic_init(&phaseState, GREYConditionCheckStateRunning);
   __weak __typeof__(self) weakSelf = self;
@@ -376,7 +377,13 @@ static void (^gNoopTimerHandler)(CFRunLoopTimerRef timer) = ^(CFRunLoopTimerRef 
     stopCondition = dispatch_semaphore_create(0L);
   }
   NSString *activeMode = [self grey_activeRunLoopMode];
-  CFRunLoopPerformBlock(CFRunLoopGetMain(), (CFStringRef)activeMode, ^{
+  // A background caller also enqueues the block in the common modes, see
+  // grey_setupObserverInMode:withBeforeSourcesBlock:beforeWaitingBlock:explicitDrainInMainRunLoop:.
+  // The block runs once, in the first of these modes that the main runloop runs in.
+  id modes = explicitDrainInMainRunLoop
+                 ? activeMode
+                 : @[ activeMode, (__bridge NSString *)kCFRunLoopCommonModes ];
+  CFRunLoopPerformBlock(CFRunLoopGetMain(), (__bridge CFTypeRef)modes, ^{
     __typeof__(self) strongSelf = weakSelf;
     GREYFatalAssertWithMessage(strongSelf, @"The spinner should not have been deallocated.");
 
@@ -418,7 +425,8 @@ static void (^gNoopTimerHandler)(CFRunLoopTimerRef timer) = ^(CFRunLoopTimerRef 
  *                                   before-sources callbacks and is not nested.
  * @param beforeWaitingBlock         Block that will be invoked when the added observer receives
  *                                   before-waiting callbacks and is not nested.
- * @param explicitDrainInMainRunLoop Whether the main runloop will be drained explicitly.
+ * @param explicitDrainInMainRunLoop Whether the main runloop will be drained explicitly. If not,
+ *                                   the observer is also added to the common modes.
  *
  * @return The registered observer.
  */
@@ -485,6 +493,14 @@ static void (^gNoopTimerHandler)(CFRunLoopTimerRef timer) = ^(CFRunLoopTimerRef 
   CFRunLoopObserverRef observer =
       CFRunLoopObserverCreateWithHandler(NULL, observerFlags, true, LONG_MAX, observerBlock);
   CFRunLoopAddObserver(CFRunLoopGetMain(), observer, (CFStringRef)mode);
+  if (!explicitDrainInMainRunLoop) {
+    // A background caller doesn't run the main runloop itself, and the main runloop can leave
+    // @c mode right after it was read, e.g. when UIKit pops UITrackingRunLoopMode. An observer
+    // only in @c mode then never fires and the caller waits forever. The common modes include
+    // the default mode and UITrackingRunLoopMode, so also observe them. CoreFoundation adds an
+    // observer to a mode at most once, so it doesn't fire twice if @c mode is a common mode.
+    CFRunLoopAddObserver(CFRunLoopGetMain(), observer, kCFRunLoopCommonModes);
+  }
   return observer;
 }
 
@@ -493,16 +509,24 @@ static void (^gNoopTimerHandler)(CFRunLoopTimerRef timer) = ^(CFRunLoopTimerRef 
  * is 0. The wake up timer will fire every @c maxSleepInterval to keep the runloop from sleeping
  * more than @c maxSleepInterval while running in @c mode.
  *
- * @param mode The mode that the timer should be added to.
+ * @param mode                       The mode that the timer should be added to.
+ * @param explicitDrainInMainRunLoop Whether the main runloop will be drained explicitly. If not,
+ *                                   the timer is also added to the common modes.
  *
  * @return The registered timer or @c nil if no timer was added to @c mode.
  */
-- (CFRunLoopTimerRef)grey_setupWakeUpTimerInMode:(NSString *)mode {
+- (CFRunLoopTimerRef)grey_setupWakeUpTimerInMode:(NSString *)mode
+                      explicitDrainInMainRunLoop:(BOOL)explicitDrainInMainRunLoop {
   if (_maxSleepInterval > 0) {
     CFRunLoopTimerRef timer = CFRunLoopTimerCreateWithHandler(
         kCFAllocatorDefault, CFAbsoluteTimeGetCurrent() + _maxSleepInterval, _maxSleepInterval, 0,
         0, gNoopTimerHandler);
     CFRunLoopAddTimer(CFRunLoopGetMain(), timer, (CFStringRef)mode);
+    if (!explicitDrainInMainRunLoop) {
+      // See grey_setupObserverInMode:withBeforeSourcesBlock:beforeWaitingBlock:
+      // explicitDrainInMainRunLoop:.
+      CFRunLoopAddTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
+    }
     return timer;
   } else {
     return NULL;
@@ -510,7 +534,7 @@ static void (^gNoopTimerHandler)(CFRunLoopTimerRef timer) = ^(CFRunLoopTimerRef 
 }
 
 /**
- * Remove @c observer from @c mode and then release it.
+ * Remove @c observer from @c mode and the common modes, and then release it.
  *
  * @param observer The observer to be removed and released.
  * @param mode     The mode from which the observer should be removed.
@@ -518,12 +542,14 @@ static void (^gNoopTimerHandler)(CFRunLoopTimerRef timer) = ^(CFRunLoopTimerRef 
 - (void)grey_teardownObserver:(CFRunLoopObserverRef)observer inMode:(NSString *)mode {
   if (observer) {
     CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, (CFStringRef)mode);
+    // A no-op if the observer was only added to @c mode.
+    CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, kCFRunLoopCommonModes);
     CFRelease(observer);
   }
 }
 
 /**
- * Remove @c timer from @c mode and then release it.
+ * Remove @c timer from @c mode and the common modes, and then release it.
  *
  * @param timer The time to be removed and released.
  * @param mode  The mode from which the timer should be removed.
@@ -531,6 +557,8 @@ static void (^gNoopTimerHandler)(CFRunLoopTimerRef timer) = ^(CFRunLoopTimerRef 
 - (void)grey_teardownTimer:(CFRunLoopTimerRef)timer inMode:(NSString *)mode {
   if (timer) {
     CFRunLoopRemoveTimer(CFRunLoopGetMain(), timer, (CFStringRef)mode);
+    // A no-op if the timer was only added to @c mode.
+    CFRunLoopRemoveTimer(CFRunLoopGetMain(), timer, kCFRunLoopCommonModes);
     CFRelease(timer);
   }
 }
