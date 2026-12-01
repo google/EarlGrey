@@ -41,7 +41,10 @@ static NSDictionary<NSString *, UIImage *> *GetScreenshotsFromError(GREYError *e
   XCUIApplication *application = [[XCUIApplication alloc] init];
   if (application.state == XCUIApplicationStateRunningForeground) {
     XCUIScreenshot *screenshot = [XCUIScreen mainScreen].screenshot;
-    [mutableScreenshots setObject:screenshot.image forKey:kGREYTestScreenshotAtFailure];
+    UIImage *screenshotImage = screenshot.image;
+    if (screenshotImage) {
+      [mutableScreenshots setObject:screenshotImage forKey:kGREYTestScreenshotAtFailure];
+    }
   }
 
   return [mutableScreenshots copy];

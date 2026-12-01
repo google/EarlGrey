@@ -359,9 +359,14 @@ static void SwizzleTearDownWithCompletionHandler(Class klass) {
     XCUIApplication *application = [[XCUIApplication alloc] init];
     if (application.state == XCUIApplicationStateRunningForeground) {
       XCUIScreenshot *screenshot = [XCUIScreen mainScreen].screenshot;
+      UIImage *screenshotImage = screenshot.image;
+      if (!screenshotImage) {
+        GREYLog(@"Failed to capture test-side screenshot at failure.");
+        return;
+      }
       NSString *screenshotDir = [GREYFailureScreenshotSaver failureScreenshotPathForException:nil];
       NSDictionary<NSString *, UIImage *> *screenshotDict =
-          @{kGREYTestScreenshotAtFailure : screenshot.image};
+          @{kGREYTestScreenshotAtFailure : screenshotImage};
       GREYFailureScreenshots *screenshotPaths =
           [GREYFailureScreenshotSaver saveFailureScreenshotsInDictionary:screenshotDict
                                                              toDirectory:screenshotDir];
