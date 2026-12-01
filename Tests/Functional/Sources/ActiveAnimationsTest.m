@@ -95,30 +95,55 @@
 - (void)testHidingActivityIndicatorAndThenUnhiding {
   [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"activityIndicator")]
       assertWithMatcher:GREYNotNil()];
+
+  // Verify a visible activity indicator animation is tracked to completion.
+  CFTimeInterval visibleMaxDuration = GREY_CONFIG_DOUBLE(kGREYConfigKeyCALayerMaxAnimationDuration);
   CFTimeInterval startTime = CACurrentMediaTime();
   [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"animateActivityIndicatorButton")]
       performAction:GREYTap()];
   [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"activityIndicator")]
       assertWithMatcher:GREYNotNil()];
-  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"hideActivityIndicatorButton")]
-      performAction:GREYTap()];
-  // Add an extra second for the animation tracking delay.
-  XCTAssertGreaterThanOrEqual((CACurrentMediaTime() - startTime),
-                              GREY_CONFIG_DOUBLE(kGREYConfigKeyCALayerMaxAnimationDuration) - 1);
+  CFTimeInterval visibleDuration = CACurrentMediaTime() - startTime;
+  GREYAssertTrue(visibleDuration >= visibleMaxDuration - 1,
+                 @"Visible activity indicator should be tracked; elapsed %.2fs (cap %.0fs).",
+                 visibleDuration, visibleMaxDuration);
 
-  startTime = CACurrentMediaTime();
-  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"hideActivityIndicatorButton")]
-      performAction:GREYTap()];
+  // Stop the indicator and wait for the button highlight animation to settle before timing below.
   [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"animateActivityIndicatorButton")]
       performAction:GREYTap()];
-  XCTAssertGreaterThan(CACurrentMediaTime() - startTime, 1);
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"activityIndicator")]
+      assertWithMatcher:GREYNotNil()];
+
+  // Use a 6s cap so the hidden interaction completes with ample headroom while unhiding still
+  // waits for the remainder of the clamped animation.
+  CFTimeInterval hiddenTestMaxDuration = 6;
+  [[GREYConfiguration sharedConfiguration] setValue:@(hiddenTestMaxDuration)
+                                       forConfigKey:kGREYConfigKeyCALayerMaxAnimationDuration];
 
   startTime = CACurrentMediaTime();
   [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"animateActivityIndicatorButton")]
       performAction:GREYTap()];
+  // Disable synchronization to hide the activity indicator while it is actively animating.
+  GREYExecuteWithSynchronizationDisabled(^{
+    [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"hideActivityIndicatorButton")]
+        performAction:GREYTap()];
+  });
+  // With synchronization enabled, unhiding should proceed without waiting for the hidden spinner.
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"hideActivityIndicatorButton")]
+      performAction:GREYTap()];
+  CFTimeInterval hiddenDuration = CACurrentMediaTime() - startTime;
+
+  // Unhiding re-tracks the active indicator animation, so synchronization waits for completion.
   [[EarlGrey selectElementWithMatcher:GREYKeyWindow()] assertWithMatcher:GREYNotNil()];
-  XCTAssertGreaterThan(ceil(CACurrentMediaTime() - startTime),
-                       GREY_CONFIG_DOUBLE(kGREYConfigKeyCALayerMaxAnimationDuration) - 1);
+  CFTimeInterval totalDuration = CACurrentMediaTime() - startTime;
+
+  GREYAssertTrue(hiddenDuration < hiddenTestMaxDuration,
+                 @"Hidden activity indicator should not be tracked; elapsed %.2fs (cap %.0fs).",
+                 hiddenDuration, hiddenTestMaxDuration);
+  GREYAssertTrue(totalDuration >= hiddenTestMaxDuration - 1,
+                 @"Unhidden activity indicator should be tracked to completion; elapsed %.2fs "
+                 @"(cap %.0fs).",
+                 totalDuration, hiddenTestMaxDuration);
 }
 
 /**
