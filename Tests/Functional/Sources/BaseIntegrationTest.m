@@ -19,6 +19,9 @@
 #import "EarlGrey.h"
 #import "GREYHostApplicationDistantObject+BaseIntegrationTest.h"
 
+static const CFTimeInterval kOpenTestViewTimeout = 5.0;
+static const CFTimeInterval kOpenTestViewPollInterval = 0.02;
+
 @implementation BaseIntegrationTest {
   /** The original failure handler. */
   id<GREYFailureHandler> _originalFailureHandler;
@@ -37,6 +40,12 @@
     [NSObject edo_disallowRemoteInvocationWithExclusion:@[ [NSArray class], [NSEnumerator class] ]];
     [self.application launch];
   });
+  GREYHostApplicationDistantObject *hostApplication =
+      [GREYHostApplicationDistantObject sharedInstance];
+  if ([hostApplication hasOpenTestView]) {
+    NSLog(@"Detected leaked open test view in setUp; resetting navigation stack.");
+    [hostApplication resetNavigationStack];
+  }
   [EarlGrey rotateDeviceToOrientation:UIDeviceOrientationPortrait error:nil];
 }
 
@@ -46,16 +55,26 @@
   NSError *error;
   id<GREYMatcher> cellMatcher = GREYAccessibilityLabel(name);
   [[EarlGrey selectElementWithMatcher:cellMatcher] performAction:GREYTap() error:&error];
-  if (!error) {
-    return;
+  if (error) {
+    // The view is probably not visible, scroll to top of the table view and go searching for it.
+    [[EarlGrey selectElementWithMatcher:GREYKindOfClass([UITableView class])]
+        performAction:GREYScrollToContentEdgeWithStartPoint(kGREYContentEdgeTop, 0.5, 0.5)];
+    // Scroll to the cell we need and tap it.
+    [[[EarlGrey selectElementWithMatcher:grey_allOf(cellMatcher, GREYInteractable(), nil)]
+           usingSearchAction:GREYScrollInDirection(kGREYDirectionDown, 240)
+        onElementWithMatcher:GREYKindOfClass([UITableView class])] performAction:GREYTap()];
   }
-  // The view is probably not visible, scroll to top of the table view and go searching for it.
-  [[EarlGrey selectElementWithMatcher:GREYKindOfClass([UITableView class])]
-      performAction:GREYScrollToContentEdgeWithStartPoint(kGREYContentEdgeTop, 0.5, 0.5)];
-  // Scroll to the cell we need and tap it.
-  [[[EarlGrey selectElementWithMatcher:grey_allOf(cellMatcher, GREYInteractable(), nil)]
-         usingSearchAction:GREYScrollInDirection(kGREYDirectionDown, 240)
-      onElementWithMatcher:GREYKindOfClass([UITableView class])] performAction:GREYTap()];
+  NSString *conditionName = [NSString stringWithFormat:@"Wait for test view '%@' to open", name];
+  GREYCondition *openCondition = [GREYCondition
+      conditionWithName:conditionName
+                  block:^BOOL {
+                    return
+                        [[GREYHostApplicationDistantObject sharedInstance] hasSettledOpenTestView];
+                  }];
+  BOOL opened = [openCondition waitWithTimeout:kOpenTestViewTimeout
+                                  pollInterval:kOpenTestViewPollInterval];
+  XCTAssertTrue(opened, @"Timed out after %.1fs waiting for test view '%@' to open.",
+                kOpenTestViewTimeout, name);
 }
 
 - (void)tapBackButton {

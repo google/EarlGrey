@@ -24,4 +24,18 @@
  */
 - (void)resetNavigationStack;
 
+/**
+ * @return @c YES if the root navigation controller currently presents a view controller or has
+ *         pushed a test view controller above the root menu, @c NO otherwise.
+ */
+- (BOOL)hasOpenTestView;
+
+/**
+ * @return @c YES if the root navigation controller has a presented view controller (intentionally
+ *         skipping presentation transition-settlement checks, which can stall system/out-of-process
+ *         sheets such as Share Sheet) or has pushed a test view controller whose appearance
+ *         transition has settled, @c NO otherwise.
+ */
+- (BOOL)hasSettledOpenTestView;
+
 @end

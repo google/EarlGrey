@@ -1005,6 +1005,50 @@ static const CFTimeInterval kDrainWaitUpperBoundTolerance = 5.0;
   }
 }
 
+#pragma mark - Navigation Stack Reset Tests
+
+/**
+ * Ensures that `openTestViewNamed:` waits for deferred `UITableView` row selection to settle so an
+ * immediate `resetNavigationStack` leaves the app on the root menu without a late push leaking.
+ */
+- (void)testOpenTestViewFollowedImmediatelyByResetLeavesRootMenu {
+  GREYHostApplicationDistantObject *hostApplication =
+      [GREYHostApplicationDistantObject sharedInstance];
+  NSArray<NSString *> *testViewNames = @[ @"Gesture Tests", @"Typing Views" ];
+  for (NSUInteger i = 0; i < 5; ++i) {
+    NSString *viewName = testViewNames[i % testViewNames.count];
+    [self openTestViewNamed:viewName];
+    XCTAssertTrue([hostApplication hasSettledOpenTestView],
+                  @"Expected '%@' to settle before openTestViewNamed: returned.", viewName);
+    [hostApplication resetNavigationStack];
+    GREYCondition *latePushCondition =
+        [GREYCondition conditionWithName:@"Verify no deferred push occurs after reset"
+                                   block:^BOOL {
+                                     return [hostApplication hasOpenTestView];
+                                   }];
+    XCTAssertFalse([latePushCondition waitWithTimeout:0.1 pollInterval:0.02],
+                   @"Unexpected deferred push after resetting '%@'.", viewName);
+  }
+}
+
+/**
+ * Ensures that `-[BaseIntegrationTest setUp]` recovers if a view controller was left on the
+ * navigation stack so a subsequent `openTestViewNamed:` still finds the root menu table view.
+ */
+- (void)testSetUpResetsLeakedNavigationStack {
+  GREYHostApplicationDistantObject *hostApplication =
+      [GREYHostApplicationDistantObject sharedInstance];
+  [self openTestViewNamed:@"Gesture Tests"];
+  XCTAssertTrue([hostApplication hasOpenTestView],
+                @"Expected 'Gesture Tests' to be open before setUp recovery.");
+  [super setUp];
+  XCTAssertFalse([hostApplication hasOpenTestView],
+                 @"Expected setUp to reset leaked navigation stack back to root menu.");
+  [self openTestViewNamed:@"Typing Views"];
+  XCTAssertTrue([hostApplication hasSettledOpenTestView],
+                @"Expected 'Typing Views' to open after setUp recovery.");
+}
+
 #pragma mark - Private
 
 /**

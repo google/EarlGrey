@@ -18,16 +18,68 @@
 
 #import "ExposedForTesting.h"
 
+static UINavigationController *NavigationControllerFromWindow(UIWindow *window) {
+  UIViewController *rootViewController = window.rootViewController;
+  if ([rootViewController isKindOfClass:[UINavigationController class]]) {
+    return (UINavigationController *)rootViewController;
+  }
+  return rootViewController.navigationController;
+}
+
+static UINavigationController *RootNavigationController(void) {
+  UINavigationController *navController = NavigationControllerFromWindow(GREYUILibUtils.window);
+  if (navController) {
+    return navController;
+  }
+  for (UIWindow *window in GREYUILibUtilsGetAllWindowsFromConnectedScenes()) {
+    navController = NavigationControllerFromWindow(window);
+    if (navController) {
+      return navController;
+    }
+  }
+  return nil;
+}
+
+static void ResetRootTableView(UITableView *tableView) {
+  NSIndexPath *selectedIndexPath = tableView.indexPathForSelectedRow;
+  if (selectedIndexPath) {
+    [tableView deselectRowAtIndexPath:selectedIndexPath animated:NO];
+  }
+  [tableView setContentOffset:CGPointMake(0, -tableView.adjustedContentInset.top) animated:NO];
+}
+
 @implementation GREYHostApplicationDistantObject (BaseIntegrationTest)
 
-- (void)resetNavigationStack {
-  UIWindow *delegateWindow = GREYUILibUtils.window;
-  UINavigationController *navController;
-  if ([delegateWindow.rootViewController isKindOfClass:[UINavigationController class]]) {
-    navController = (UINavigationController *)delegateWindow.rootViewController;
-  } else {
-    navController = delegateWindow.rootViewController.navigationController;
+- (BOOL)hasOpenTestView {
+  UINavigationController *navController = RootNavigationController();
+  if (!navController) {
+    return NO;
   }
+  return navController.presentedViewController != nil || navController.viewControllers.count > 1;
+}
+
+- (BOOL)hasSettledOpenTestView {
+  UINavigationController *navController = RootNavigationController();
+  if (!navController) {
+    return NO;
+  }
+  // Intentionally skip isBeingPresented / transitionCoordinator checks for presented controllers:
+  // system/out-of-process sheets (e.g., Share Sheet) can stall on presentation transition
+  // settlement.
+  if (navController.presentedViewController != nil) {
+    return YES;
+  }
+  if (navController.viewControllers.count <= 1) {
+    return NO;
+  }
+  UIViewController *topViewController = navController.topViewController;
+  return topViewController.viewIfLoaded.window != nil &&
+         !topViewController.isMovingToParentViewController &&
+         navController.transitionCoordinator == nil;
+}
+
+- (void)resetNavigationStack {
+  UINavigationController *navController = RootNavigationController();
   if (navController.presentedViewController) {
     [navController dismissViewControllerAnimated:NO completion:nil];
   }
@@ -35,14 +87,11 @@
   [navController popToRootViewControllerAnimated:NO];
   UIView *rootView = navController.topViewController.view;
   if ([rootView isKindOfClass:[UITableView class]]) {
-    UITableView *tableView = (UITableView *)rootView;
-    [tableView setContentOffset:CGPointMake(0, -tableView.adjustedContentInset.top) animated:NO];
+    ResetRootTableView((UITableView *)rootView);
   } else {
     for (UIView *subview in rootView.subviews) {
       if ([subview isKindOfClass:[UITableView class]]) {
-        UITableView *tableView = (UITableView *)subview;
-        [tableView setContentOffset:CGPointMake(0, -tableView.adjustedContentInset.top)
-                           animated:NO];
+        ResetRootTableView((UITableView *)subview);
       }
     }
   }
