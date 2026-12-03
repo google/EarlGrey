@@ -16,6 +16,8 @@
 
 #import "GREYAppStateTracker.h"
 
+#import <UIKit/UIKit.h>
+
 #include <objc/runtime.h>
 #include <pthread.h>
 
@@ -26,6 +28,7 @@
 #import "GREYAppState.h"
 #import "GREYConfigKey.h"
 #import "GREYConfiguration.h"
+#import "GREYAppleInternals.h"
 #import "GREYLogger.h"
 
 /**
@@ -45,17 +48,129 @@ static pthread_mutex_t gStateLock = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
 /**
  * The number of app states that exist. Used as a hint in creating @c _stateDictionary.
  */
-static const unsigned short kNumGREYAppStates = 12;
+static const unsigned short kNumGREYAppStates = 13;
 
 @interface GREYAppStateTracker () <GREYObjectDeallocationTrackerDelegate>
 
+- (void)grey_trackPendingActivationForScene:(UIScene *)scene API_AVAILABLE(ios(13.0), tvos(13.0));
+- (void)grey_untrackPendingActivationForScene:(UIScene *)scene API_AVAILABLE(ios(13.0), tvos(13.0));
+- (void)grey_untrackPendingActivationForSceneLocked:(UIScene *)scene
+    API_AVAILABLE(ios(13.0), tvos(13.0));
+- (GREYAppState)grey_effectiveStateReconcilingScenes:(BOOL)reconcile;
+
 @end
+
+/**
+ * @return @c YES if @c object is an application @c UIWindowScene.
+ */
+API_AVAILABLE(ios(13.0), tvos(13.0))
+static BOOL IsApplicationWindowScene(id object) {
+  if (![object isKindOfClass:[UIWindowScene class]]) {
+    return NO;
+  }
+  UIWindowScene *windowScene = (UIWindowScene *)object;
+  return [windowScene.session.role isEqualToString:UIWindowSceneSessionRoleApplication];
+}
+
+/**
+ * @return @c YES if any connected application @c UIWindowScene (excluding @c skippedScenes that
+ *         were already verified non-active in the same poll) is currently foreground-active.
+ */
+API_AVAILABLE(ios(13.0), tvos(13.0))
+static BOOL HasActiveApplicationWindowScene(NSArray<UIScene *> *skippedScenes) {
+  for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+    BOOL alreadyChecked = NO;
+    for (UIScene *skipped in skippedScenes) {
+      if (skipped == scene) {
+        alreadyChecked = YES;
+        break;
+      }
+    }
+    if (!alreadyChecked && IsApplicationWindowScene(scene) &&
+        scene.activationState == UISceneActivationStateForegroundActive) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+/**
+ * @return @c YES if SpringBoard is currently presenting a system alert that keeps the app scene in
+ *         @c UISceneActivationStateForegroundInactive until dismissed.
+ *
+ * @note On iOS 27 Simulator, @c -[UIApplication _isSpringBoardShowingAnAlert] stays @c NO even
+ *       while a system permission dialog is visible, and UIKit provides no alternative in-process
+ *       signal. Tests dismissing launch-time system alerts on iOS 27 Simulator should wrap
+ *       @c grey_acceptSystemDialogWithError: in unsynchronized @c XCTAssert* calls (rather than
+ *       @c GREYAssert*, which drains idle first) or ignore @c kGREYPendingSceneActivation via
+ *       @c kGREYConfigKeyIgnoreAppStates.
+ */
+static BOOL IsSpringBoardShowingSystemAlert(void) {
+#if TARGET_OS_IOS
+  UIApplication *application = UIApplication.sharedApplication;
+  if (![application respondsToSelector:@selector(_isSpringBoardShowingAnAlert)]) {
+    return NO;
+  }
+  return [application _isSpringBoardShowingAnAlert];
+#else
+  return NO;
+#endif  // TARGET_OS_IOS
+}
+
+/**
+ * Registers process-wide @c UIScene lifecycle observers before @c UIApplicationMain so cold-launch
+ * and background-to-foreground scene activation transitions are tracked even before any test
+ * interaction accesses @c GREYAppStateTracker.
+ */
+__attribute__((constructor)) static void RegisterSceneLifecycleHooks(void) {
+  @autoreleasepool {
+    if (@available(iOS 13.0, tvOS 13.0, *)) {
+      NSNotificationCenter *defaultCenter = [NSNotificationCenter defaultCenter];
+      [defaultCenter
+          addObserverForName:UISceneWillEnterForegroundNotification
+                      object:nil
+                       queue:nil
+                  usingBlock:^(NSNotification *note) {
+                    if (!IsApplicationWindowScene(note.object)) {
+                      return;
+                    }
+                    UIWindowScene *scene = (UIWindowScene *)note.object;
+                    if (scene.activationState != UISceneActivationStateForegroundActive) {
+                      [[GREYAppStateTracker sharedInstance]
+                          grey_trackPendingActivationForScene:scene];
+                    }
+                  }];
+      NSArray<NSNotificationName> *completionNotifications = @[
+        UISceneDidActivateNotification,
+        UISceneDidEnterBackgroundNotification,
+        UISceneDidDisconnectNotification,
+      ];
+      for (NSNotificationName name in completionNotifications) {
+        [defaultCenter addObserverForName:name
+                                   object:nil
+                                    queue:nil
+                               usingBlock:^(NSNotification *note) {
+                                 if (![note.object isKindOfClass:[UIScene class]]) {
+                                   return;
+                                 }
+                                 [[GREYAppStateTracker sharedInstance]
+                                     grey_untrackPendingActivationForScene:(UIScene *)note.object];
+                               }];
+      }
+    }
+  }
+}
 
 @implementation GREYAppStateTracker {
   /**
    * Stores the GREYAppStateTrackerObjects that are being used to track objects.
    */
   NSMutableSet<GREYAppStateTrackerObject *> *_externalTrackerObjects;
+  /**
+   * Weak pointer-identity table of scenes currently tracked for @c kGREYPendingSceneActivation.
+   * Access should be guarded by @c gStateLock lock.
+   */
+  NSHashTable<id> *_pendingActivationScenes;
   /**
    * The current state of the app. Access should be guarded by @c gStateLock lock.
    */
@@ -91,6 +206,9 @@ static const unsigned short kNumGREYAppStates = 12;
   if (self) {
     _currentState = kGREYIdle;
     _externalTrackerObjects = [[NSMutableSet alloc] init];
+    _pendingActivationScenes = [[NSHashTable alloc]
+        initWithOptions:NSPointerFunctionsWeakMemory | NSPointerFunctionsObjectPointerPersonality
+               capacity:2];
     _stateDictionary = [[NSMutableDictionary alloc] initWithCapacity:kNumGREYAppStates];
     if (GREYVerboseLoggingEnabledForLevel(kGREYVerboseLogTypeAppState)) {
       _printAppStateTrackerLogs = YES;
@@ -125,24 +243,27 @@ static const unsigned short kNumGREYAppStates = 12;
  * @return A string description of current pending UI event state.
  */
 - (NSString *)description {
+  GREYAppState effectiveState = [self grey_effectiveStateReconcilingScenes:NO];
   NSMutableString *description = [[NSMutableString alloc] init];
 
   [self performBlockInCriticalSection:^id {
-    GREYAppState state = [self currentState];
-    [description appendString:StringFromAppState(
-                                  state & (~GREY_CONFIG_UINTEGER(kGREYConfigKeyIgnoreAppStates)))];
+    [description appendString:StringFromAppState(effectiveState)];
     [description appendString:@"\n"];
-    if (state != kGREYIdle) {
+    if (effectiveState != kGREYIdle) {
       for (GREYAppStateTrackerObject *object in self->_externalTrackerObjects) {
+        GREYAppState objectState = object.state & effectiveState;
+        if (objectState == kGREYIdle) {
+          continue;
+        }
         if (GREYVerboseLoggingEnabled()) {
           [description
               appendFormat:@"\n<%@> => %@ Verbose Log: state assignment call stack\n%@: %@",
-                           object.objectDescription, StringFromAppState(object.state),
+                           object.objectDescription, StringFromAppState(objectState),
                            object.timeOfStateAssignment, object.stateAssignmentCallStack];
         } else {
           [description appendFormat:@"\n<%@> => %@ For more information, turn on verbose logging "
                                     @"(search for `GREYLogVerbose` for info) and rerun tests.",
-                                    object.objectDescription, StringFromAppState(object.state)];
+                                    object.objectDescription, StringFromAppState(objectState)];
         }
       }
     }
@@ -154,9 +275,7 @@ static const unsigned short kNumGREYAppStates = 12;
 #pragma mark - GREYIdlingResource
 
 - (BOOL)isIdleNow {
-  GREYAppState stateToCheck =
-      [self currentState] & (~GREY_CONFIG_UINTEGER(kGREYConfigKeyIgnoreAppStates));
-  return stateToCheck == kGREYIdle;
+  return [self grey_effectiveStateReconcilingScenes:YES] == kGREYIdle;
 }
 
 - (NSString *)idlingResourceName {
@@ -240,6 +359,9 @@ static NSString *StringFromAppState(GREYAppState state) {
   }
   if (state & kGREYPendingScreenRotation) {
     [eventStateString addObject:@"Waiting for screen rotation to complete."];
+  }
+  if (state & kGREYPendingSceneActivation) {
+    [eventStateString addObject:@"Waiting for UIScene to become foreground active."];
   }
   GREYFatalAssertWithMessage([eventStateString count] > 0,
                              @"Did we forget to describe some states?");
@@ -449,6 +571,10 @@ static NSString *StringFromAppState(GREYAppState state) {
     [self updateGlobalCountByOneInDictionaryForState:kGREYIgnoringSystemWideUserInteraction
                                            increment:increment];
   }
+  if (state & kGREYPendingSceneActivation) {
+    [self updateGlobalCountByOneInDictionaryForState:kGREYPendingSceneActivation
+                                           increment:increment];
+  }
 }
 
 - (void)updateGlobalCountByOneInDictionaryForState:(GREYAppState)state increment:(BOOL)increment {
@@ -501,8 +627,117 @@ static NSString *StringFromAppState(GREYAppState state) {
                                OBJC_ASSOCIATION_ASSIGN);
     }
     [self->_externalTrackerObjects removeAllObjects];
+    [self->_pendingActivationScenes removeAllObjects];
     return nil;
   }];
+}
+
+#pragma mark - Scene Activation Tracking
+
+- (void)grey_trackPendingActivationForScene:(UIScene *)scene API_AVAILABLE(ios(13.0), tvos(13.0)) {
+  if (!scene) {
+    return;
+  }
+  [self performBlockInCriticalSection:^id {
+    if ([self->_pendingActivationScenes containsObject:scene]) {
+      return nil;
+    }
+    GREYAppStateTrackerObject *trackerObject = [self trackState:kGREYPendingSceneActivation
+                                                      forObject:scene];
+    if (trackerObject) {
+      [self->_pendingActivationScenes addObject:scene];
+    }
+    return nil;
+  }];
+}
+
+- (void)grey_untrackPendingActivationForScene:(UIScene *)scene
+    API_AVAILABLE(ios(13.0), tvos(13.0)) {
+  if (!scene) {
+    return;
+  }
+  [self performBlockInCriticalSection:^id {
+    [self grey_untrackPendingActivationForSceneLocked:scene];
+    return nil;
+  }];
+}
+
+- (void)grey_untrackPendingActivationForSceneLocked:(UIScene *)scene
+    API_AVAILABLE(ios(13.0), tvos(13.0)) {
+  if (![self->_pendingActivationScenes containsObject:scene]) {
+    return;
+  }
+  [self->_pendingActivationScenes removeObject:scene];
+  GREYObjectDeallocationTracker *internal =
+      [GREYObjectDeallocationTracker deallocationTrackerRegisteredWithObject:scene];
+  GREYAppStateTrackerObject *trackerObject =
+      internal ? objc_getAssociatedObject(internal, @selector(currentState)) : nil;
+  if (trackerObject) {
+    [self untrackState:kGREYPendingSceneActivation forObject:trackerObject];
+  }
+}
+
+- (GREYAppState)grey_effectiveStateReconcilingScenes:(BOOL)reconcile {
+  GREYAppState ignoredStates = GREY_CONFIG_UINTEGER(kGREYConfigKeyIgnoreAppStates);
+  __block GREYAppState state = kGREYIdle;
+  __block BOOL hasPendingTrackedScenes = NO;
+  __block NSArray<id> *trackedScenes = nil;
+  BOOL isMainThread = [NSThread isMainThread];
+
+  [self performBlockInCriticalSection:^id {
+    state = self->_currentState & (~ignoredStates);
+    if ((state & kGREYPendingSceneActivation) && isMainThread) {
+      if (reconcile) {
+        trackedScenes = self->_pendingActivationScenes.allObjects;
+        hasPendingTrackedScenes = (trackedScenes.count > 0);
+      } else {
+        hasPendingTrackedScenes = (self->_pendingActivationScenes.anyObject != nil);
+      }
+    }
+    return nil;
+  }];
+
+  // Only apply scene-hook reconciliation and yield heuristics when at least one hook-tracked
+  // UIScene is pending, so direct trackState:kGREYPendingSceneActivation callers (such as tests)
+  // are not bypassed when no hook-tracked scene is pending. Note that yielding clears the shared
+  // kGREYPendingSceneActivation bit if a hook-tracked scene and a direct caller overlap.
+  if (!(state & kGREYPendingSceneActivation) || !isMainThread || !hasPendingTrackedScenes) {
+    return state;
+  }
+
+  if (@available(iOS 13.0, tvOS 13.0, *)) {
+    NSMutableArray<UIScene *> *activatedScenes = nil;
+    if (reconcile) {
+      for (UIScene *scene in trackedScenes) {
+        if (scene.activationState == UISceneActivationStateForegroundActive) {
+          if (!activatedScenes) {
+            activatedScenes = [[NSMutableArray alloc] init];
+          }
+          [activatedScenes addObject:scene];
+        }
+      }
+      if (activatedScenes.count > 0) {
+        [self performBlockInCriticalSection:^id {
+          for (UIScene *scene in activatedScenes) {
+            [self grey_untrackPendingActivationForSceneLocked:scene];
+          }
+          state = self->_currentState & (~ignoredStates);
+          hasPendingTrackedScenes = (self->_pendingActivationScenes.anyObject != nil);
+          return nil;
+        }];
+      }
+    }
+
+    if ((state & kGREYPendingSceneActivation) && hasPendingTrackedScenes) {
+      NSArray<UIScene *> *checkedInactiveScenes =
+          (reconcile && activatedScenes.count == 0) ? (NSArray<UIScene *> *)trackedScenes : nil;
+      if (IsSpringBoardShowingSystemAlert() ||
+          HasActiveApplicationWindowScene(checkedInactiveScenes)) {
+        state &= ~kGREYPendingSceneActivation;
+      }
+    }
+  }
+  return state;
 }
 
 #pragma mark - GREYAppStateTrackerObjectDelegate

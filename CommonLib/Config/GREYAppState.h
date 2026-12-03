@@ -79,6 +79,13 @@ typedef NS_OPTIONS(NSUInteger, GREYAppState) {
    * Waiting for scroll rotation to complete,
    */
   kGREYPendingScreenRotation = (1UL << 11),
+  /**
+   * Waiting for UIScene foreground activation to complete. Set automatically by UIScene lifecycle
+   * hooks until the scene activates (or backgrounds/disconnects); yields while SpringBoard is
+   * showing a system alert or another application scene is already foreground-active. Can be
+   * ignored via @c kGREYConfigKeyIgnoreAppStates.
+   */
+  kGREYPendingSceneActivation = (1UL << 12),
   // LINT.ThenChange(
   //     //depot/google3/third_party/objective_c/EarlGreyV2/CommonLib/Config/GREYAppState.m,
   //     //depot/google3/third_party/objective_c/EarlGreyV2/AppFramework/Synchronization/GREYAppStateTracker.m)

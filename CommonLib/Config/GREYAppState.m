@@ -33,6 +33,7 @@ static NSDictionary<NSNumber *, NSString *> *GREYStateTrackerDescriptions() {
       @(kGREYPendingUIScrollViewScrolling) : @"PendingUIScrollViewScrolling",
       @(kGREYIgnoringSystemWideUserInteraction) : @"IgnoringSystemWideUserInteraction",
       @(kGREYPendingScreenRotation) : @"PendingScreenRotation",
+      @(kGREYPendingSceneActivation) : @"PendingSceneActivation",
     };
   });
   return descriptions;

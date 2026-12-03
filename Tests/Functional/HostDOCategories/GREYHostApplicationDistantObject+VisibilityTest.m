@@ -16,13 +16,58 @@
 
 #import "GREYHostApplicationDistantObject+VisibilityTest.h"
 
+#import <UIKit/UIKit.h>
+
 #include <objc/runtime.h>
+#include <pthread.h>
 
 #import "ExposedForTesting.h"
 #import "GREYFatalAsserts.h"
 #import "GREYThrowDefines.h"
+#import "GREYSwizzler.h"
 #import "CGGeometry+GREYUI.h"
+#import "GREYUILibUtils.h"
 #import "GREYVisibilityChecker.h"
+
+static pthread_mutex_t gSceneActivationSimulationLock = PTHREAD_MUTEX_INITIALIZER;
+static __weak id gSimulatedInactiveScene = nil;
+static uint64_t gSimulationGeneration = 0;
+static BOOL gSimulationCompleted = NO;
+
+API_AVAILABLE(ios(13.0), tvos(13.0))
+@interface UIScene (GREYVisibilityTestSceneActivation)
+- (UISceneActivationState)greyswizzled_visibilityTestActivationState;
+@end
+
+@implementation UIScene (GREYVisibilityTestSceneActivation)
+
+- (UISceneActivationState)greyswizzled_visibilityTestActivationState {
+  pthread_mutex_lock(&gSceneActivationSimulationLock);
+  UIScene *simulatedScene = gSimulatedInactiveScene;
+  pthread_mutex_unlock(&gSceneActivationSimulationLock);
+  if (simulatedScene == self) {
+    // Intentionally bypass INVOKE_ORIGINAL_IMP while the test simulates a scene that has not yet
+    // reached UISceneActivationStateForegroundActive.
+    return UISceneActivationStateForegroundInactive;
+  }
+  return INVOKE_ORIGINAL_IMP(UISceneActivationState,
+                             @selector(greyswizzled_visibilityTestActivationState));
+}
+
+@end
+
+API_AVAILABLE(ios(13.0), tvos(13.0))
+static BOOL EnsureSceneActivationStateSwizzled(void) {
+  static BOOL swizzled = NO;
+  static dispatch_once_t onceToken;
+  dispatch_once(&onceToken, ^{
+    GREYSwizzler *swizzler = [[GREYSwizzler alloc] init];
+    swizzled = [swizzler swizzleClass:[UIScene class]
+                replaceInstanceMethod:@selector(activationState)
+                           withMethod:@selector(greyswizzled_visibilityTestActivationState)];
+  });
+  return swizzled;
+}
 
 @implementation GREYHostApplicationDistantObject (VisibilityTest)
 
@@ -146,6 +191,74 @@
 - (BOOL)visibilityImagesAreAbsent {
   return GREYLastExpectedAfterImage() == nil && GREYLastActualBeforeImage() == nil &&
          GREYLastActualAfterImage() == nil;
+}
+
+- (BOOL)simulateDelayedSceneActivationWithDuration:(NSTimeInterval)duration {
+  if (@available(iOS 13.0, tvOS 13.0, *)) {
+    UIWindowScene *activeScene = [GREYUILibUtils activeWindowScene];
+    if (!activeScene || activeScene.activationState != UISceneActivationStateForegroundActive ||
+        !EnsureSceneActivationStateSwizzled()) {
+      return NO;
+    }
+
+    uint64_t generation = 0;
+    pthread_mutex_lock(&gSceneActivationSimulationLock);
+    gSimulationGeneration += 1;
+    generation = gSimulationGeneration;
+    gSimulatedInactiveScene = activeScene;
+    gSimulationCompleted = NO;
+    pthread_mutex_unlock(&gSceneActivationSimulationLock);
+
+    [[NSNotificationCenter defaultCenter]
+        postNotificationName:UISceneWillEnterForegroundNotification
+                      object:activeScene];
+
+    // Schedule restoration on an untracked global queue so GREYDispatchQueueTracker does not mask
+    // the scene-activation wait.
+    dispatch_time_t delay = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(duration * NSEC_PER_SEC));
+    __weak UIWindowScene *weakScene = activeScene;
+    dispatch_after(delay, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindowScene *strongScene = weakScene;
+        BOOL shouldNotify = NO;
+        pthread_mutex_lock(&gSceneActivationSimulationLock);
+        if (gSimulationGeneration == generation && gSimulatedInactiveScene == strongScene) {
+          gSimulatedInactiveScene = nil;
+          gSimulationCompleted = YES;
+          shouldNotify = (strongScene != nil);
+        }
+        pthread_mutex_unlock(&gSceneActivationSimulationLock);
+        if (shouldNotify) {
+          [[NSNotificationCenter defaultCenter] postNotificationName:UISceneDidActivateNotification
+                                                              object:strongScene];
+        }
+      });
+    });
+    return YES;
+  }
+  return NO;
+}
+
+- (BOOL)simulatedSceneActivationCompleted {
+  pthread_mutex_lock(&gSceneActivationSimulationLock);
+  BOOL completed = gSimulationCompleted;
+  pthread_mutex_unlock(&gSceneActivationSimulationLock);
+  return completed;
+}
+
+- (void)cancelSimulatedSceneActivation {
+  if (@available(iOS 13.0, tvOS 13.0, *)) {
+    UIScene *pendingScene = nil;
+    pthread_mutex_lock(&gSceneActivationSimulationLock);
+    gSimulationGeneration += 1;
+    pendingScene = gSimulatedInactiveScene;
+    gSimulatedInactiveScene = nil;
+    pthread_mutex_unlock(&gSceneActivationSimulationLock);
+    if (pendingScene) {
+      [[NSNotificationCenter defaultCenter] postNotificationName:UISceneDidActivateNotification
+                                                          object:pendingScene];
+    }
+  }
 }
 
 @end

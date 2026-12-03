@@ -64,17 +64,15 @@
                                                                        error:nil];
   XCTAssertNotNil(application);
 
-  GREYCondition *condition =
-      [GREYCondition conditionWithName:@"Wait for key window to be visible"
-                                 block:^BOOL {
-                                   NSError *error;
-                                   [[EarlGrey selectElementWithMatcher:GREYKeyWindow()]
-                                       assertWithMatcher:GREYSufficientlyVisible()
-                                                   error:&error];
-                                   return error == nil;
-                                 }];
-  XCTAssertTrue(
-      [condition waitWithTimeout:GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration)]);
+  [[EarlGrey selectElementWithMatcher:GREYKeyWindow()] assertWithMatcher:GREYSufficientlyVisible()];
+  id<GREYMatcher> backButtonMatcher = GREYAllOfMatchers(@[
+    GREYAccessibilityID(@"BackButton"),
+    GREYKindOfClass([UIControl class]),
+    GREYNot(GREYAccessibilityTrait(UIAccessibilityTraitNotEnabled)),
+  ]);
+  [[EarlGrey selectElementWithMatcher:backButtonMatcher] performAction:GREYTap()];
+  [[EarlGrey selectElementWithMatcher:GREYText(@"Basic Views")]
+      assertWithMatcher:GREYSufficientlyVisible()];
 
   XCTAssertNoThrow([EarlGrey foregroundApplicationWithBundleID:applicationBundleID error:nil]);
 }

@@ -71,4 +71,26 @@
  */
 - (BOOL)visibilityImagesAreAbsent;
 
+/**
+ * Simulates a foregrounding UIWindowScene that remains in
+ * @c UISceneActivationStateForegroundInactive for @c duration seconds before activating.
+ *
+ * @param duration How long the active window scene reports
+ *                 @c UISceneActivationStateForegroundInactive before firing
+ *                 @c UISceneDidActivateNotification.
+ *
+ * @return @c YES if an active window scene was found and the simulation started; @c NO otherwise.
+ */
+- (BOOL)simulateDelayedSceneActivationWithDuration:(NSTimeInterval)duration;
+
+/**
+ * @return @c YES if the most recent simulated delayed scene activation has finished activating.
+ */
+- (BOOL)simulatedSceneActivationCompleted;
+
+/**
+ * Cancels any in-flight simulated delayed scene activation and restores normal scene state.
+ */
+- (void)cancelSimulatedSceneActivation;
+
 @end

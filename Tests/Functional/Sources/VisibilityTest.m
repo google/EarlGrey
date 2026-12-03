@@ -18,6 +18,9 @@
 #import "GREYHostApplicationDistantObject+VisibilityTest.h"
 #import "BaseIntegrationTest.h"
 
+/** Duration for simulating a foreground-inactive scene before activation completes. */
+static const NSTimeInterval kDelayedSceneActivationDuration = 0.5;
+
 @interface VisibilityTest : BaseIntegrationTest
 @end
 
@@ -232,6 +235,27 @@
                                                                                error:&error];
   XCTAssertNotNil(error);
   XCTAssertTrue([host visibilityImagesAreAbsent]);
+}
+
+- (void)testTapWaitsForPendingSceneActivation {
+  GREYHostApplicationDistantObject *host = GREYHostApplicationDistantObject.sharedInstance;
+  [self addTeardownBlock:^{
+    [host cancelSimulatedSceneActivation];
+  }];
+
+  BOOL started = [host simulateDelayedSceneActivationWithDuration:kDelayedSceneActivationDuration];
+  // Use XCTAssertTrue instead of GREYAssertTrue so EarlGrey does not drain until idle before the
+  // tap below exercises scene-activation synchronization.
+  XCTAssertTrue(started, @"Expected an active UIWindowScene to simulate delayed activation.");
+
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"VisibilityButton")]
+      performAction:GREYTap()];
+  // Use XCTAssertTrue right after GREYTap() so a subsequent EarlGrey assertion cannot drain idle
+  // and mask a regression where GREYTap() itself failed to wait for scene activation.
+  XCTAssertTrue([host simulatedSceneActivationCompleted],
+                @"Expected tap to wait until simulated scene activation completed.");
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"VisibilityButton")]
+      assertWithMatcher:GREYNotVisible()];
 }
 
 @end
