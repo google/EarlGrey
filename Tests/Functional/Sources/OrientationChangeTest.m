@@ -165,4 +165,186 @@
   }
 }
 
+#if TARGET_OS_SIMULATOR && defined(__IPHONE_27_3) && \
+    __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_27_3
+/**
+ * Hinge angle threshold (in radians) at or below which @c iPhone Duo uses its outer display.
+ * Angles strictly greater than @c M_PI_2 (e.g., 135° and 180°) switch to the inner display.
+ */
+static const CGFloat kHingeUnfoldedThresholdAngle = M_PI_2;
+
+/**
+ * Returns the short side length (in points) of @c window's bounds.
+ */
+static CGFloat WindowShortSide(UIWindow *window) {
+  CGSize size = window.bounds.size;
+  return MIN(size.width, size.height);
+}
+
+/**
+ * Waits for @c window's short side to satisfy @c predicate within @c timeout seconds.
+ */
+static BOOL WaitForWindowShortSide(UIWindow *window, NSString *name, NSTimeInterval timeout,
+                                   BOOL (^predicate)(CGFloat shortSide)) {
+  GREYCondition *condition = [GREYCondition conditionWithName:name
+                                                        block:^BOOL {
+                                                          return predicate(WindowShortSide(window));
+                                                        }];
+  return [condition waitWithTimeout:timeout];
+}
+
+/**
+ * Waits for SpringBoard's hinge transition animation to settle.
+ * @c XCUIHinge has no completion signal and @c GREYWaitForAppToIdle only tracks the app process;
+ * without a brief settle wait, rotating immediately after crossing to the inner display can fail
+ * with @c UISceneErrorDomain:101 or wedge SpringBoard.
+ */
+static void WaitForHingeTransitionSettle(void) {
+  (void)[[GREYCondition conditionWithName:@"Wait for hinge transition settle"
+                                    block:^BOOL {
+                                      return NO;
+                                    }] waitWithTimeout:2.0];
+}
+
+/**
+ * Resets the last-tapped label via @c "Clear" and verifies tapping @c "Center" updates it.
+ */
+static void VerifyCenterButtonTap(void) {
+  [[EarlGrey selectElementWithMatcher:GREYButtonTitle(@"Clear")] performAction:GREYTap()];
+  [[EarlGrey selectElementWithMatcher:GREYText(@"Last tapped: None")]
+      assertWithMatcher:GREYSufficientlyVisible()];
+  [[EarlGrey selectElementWithMatcher:GREYButtonTitle(@"Center")] performAction:GREYTap()];
+  [[EarlGrey selectElementWithMatcher:GREYText(@"Last tapped: Center")]
+      assertWithMatcher:GREYSufficientlyVisible()];
+}
+
+/**
+ * Verifies orientation changes when a foldable device's hinge is unfolded (where the inner display
+ * may have a native orientation offset from @c XCUIDevice).
+ */
+- (void)testUnfoldedHingeOrientationChange {
+  XCUIDevice *sharedDevice = [XCUIDevice sharedDevice];
+  XCUIHinge *hinge = [sharedDevice respondsToSelector:@selector(hinge)] ? sharedDevice.hinge : nil;
+  XCTSkipIf(!hinge, @"Device does not have a hinge.");
+
+  UIWindow *mainWindow = [GREY_REMOTE_CLASS_IN_APP(GREYUILibUtils) window];
+  CGFloat initialShortSide = WindowShortSide(mainWindow);
+  CGFloat originalAngle = hinge.angle;
+  BOOL wasClosed = originalAngle <= kHingeUnfoldedThresholdAngle;
+
+  [self addTeardownBlock:^{
+    hinge.angle = originalAngle;
+    if (wasClosed) {
+      XCTAssertTrue(WaitForWindowShortSide(mainWindow, @"Wait for hinge restore", 5.0,
+                                           ^BOOL(CGFloat shortSide) {
+                                             return fabs(shortSide - initialShortSide) < 1.0;
+                                           }),
+                    @"Display size should restore after closing hinge.");
+      WaitForHingeTransitionSettle();
+    }
+  }];
+
+  hinge.angle = M_PI;
+  if (wasClosed) {
+    GREYAssertTrue(WaitForWindowShortSide(mainWindow, @"Wait for hinge unfold", 5.0,
+                                          ^BOOL(CGFloat shortSide) {
+                                            return fabs(shortSide - initialShortSide) >= 1.0;
+                                          }),
+                   @"Display size should update after unfolding hinge.");
+    WaitForHingeTransitionSettle();
+  }
+
+  NSArray<NSNumber *> *orientations = @[
+    @(UIDeviceOrientationLandscapeLeft),
+    @(UIDeviceOrientationLandscapeRight),
+    @(UIDeviceOrientationPortrait),
+  ];
+  for (NSNumber *orientationNumber in orientations) {
+    UIDeviceOrientation targetOrientation = [orientationNumber integerValue];
+    NSError *error = nil;
+    BOOL success = [EarlGrey rotateDeviceToOrientation:targetOrientation error:&error];
+    GREYAssertTrue(success, @"Rotation to orientation %ld failed: %@", (long)targetOrientation,
+                   error);
+    GREYAssertNil(error, @"Expected nil error rotating to orientation %ld, got: %@",
+                  (long)targetOrientation, error);
+    UIDeviceOrientation appOrientation =
+        [GREY_REMOTE_CLASS_IN_APP(UIDevice) currentDevice].orientation;
+    GREYAssertEqual(appOrientation, targetOrientation,
+                    @"App device orientation should match target while unfolded.");
+    VerifyCenterButtonTap();
+  }
+}
+
+/**
+ * Verifies display mode transitions and rotation across intermediate hinge angles (45°, 90°, 135°,
+ * and 180°).
+ */
+- (void)testHingeAngleTransitions {
+  XCUIDevice *sharedDevice = [XCUIDevice sharedDevice];
+  XCUIHinge *hinge = [sharedDevice respondsToSelector:@selector(hinge)] ? sharedDevice.hinge : nil;
+  XCTSkipIf(!hinge, @"Device does not have a hinge.");
+
+  UIWindow *mainWindow = [GREY_REMOTE_CLASS_IN_APP(GREYUILibUtils) window];
+  CGFloat initialShortSide = WindowShortSide(mainWindow);
+  CGFloat originalAngle = hinge.angle;
+
+  [self addTeardownBlock:^{
+    hinge.angle = originalAngle;
+    XCTAssertTrue(WaitForWindowShortSide(mainWindow, @"Wait for hinge restore", 5.0,
+                                         ^BOOL(CGFloat shortSide) {
+                                           return fabs(shortSide - initialShortSide) < 1.0;
+                                         }),
+                  @"Display size should restore to initial state.");
+    WaitForHingeTransitionSettle();
+  }];
+
+  if (originalAngle > kHingeUnfoldedThresholdAngle) {
+    hinge.angle = 0.0;
+    GREYAssertTrue(WaitForWindowShortSide(mainWindow, @"Wait for hinge close", 5.0,
+                                          ^BOOL(CGFloat shortSide) {
+                                            return shortSide < initialShortSide - 1.0;
+                                          }),
+                   @"Display size should shrink to outer display when closing hinge.");
+  }
+  CGFloat closedShortSide = WindowShortSide(mainWindow);
+
+  struct {
+    CGFloat angle;
+    BOOL expectInnerDisplay;
+    UIDeviceOrientation testOrientation;
+  } steps[] = {
+      {M_PI_4, NO, UIDeviceOrientationLandscapeLeft},
+      {M_PI_2, NO, UIDeviceOrientationLandscapeRight},
+      {3.0 * M_PI / 4.0, YES, UIDeviceOrientationLandscapeLeft},
+      {M_PI, YES, UIDeviceOrientationLandscapeRight},
+  };
+
+  for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); i++) {
+    hinge.angle = steps[i].angle;
+    BOOL expectedInner = steps[i].expectInnerDisplay;
+    GREYAssertTrue(WaitForWindowShortSide(mainWindow, @"Wait for hinge angle display mode", 5.0,
+                                          ^BOOL(CGFloat shortSide) {
+                                            return expectedInner
+                                                       ? (shortSide > closedShortSide + 1.0)
+                                                       : (fabs(shortSide - closedShortSide) < 1.0);
+                                          }),
+                   @"Display mode did not match expected state at angle %.2f.", steps[i].angle);
+    WaitForHingeTransitionSettle();
+
+    NSError *error = nil;
+    GREYAssertTrue([EarlGrey rotateDeviceToOrientation:steps[i].testOrientation error:&error],
+                   @"Rotation failed at angle %.2f: %@", steps[i].angle, error);
+    GREYAssertNil(error, @"Expected nil error rotating at angle %.2f, got: %@", steps[i].angle,
+                  error);
+    VerifyCenterButtonTap();
+    error = nil;
+    GREYAssertTrue([EarlGrey rotateDeviceToOrientation:UIDeviceOrientationPortrait error:&error],
+                   @"Portrait restore failed at angle %.2f: %@", steps[i].angle, error);
+    GREYAssertNil(error, @"Expected nil error restoring portrait at angle %.2f, got: %@",
+                  steps[i].angle, error);
+  }
+}
+#endif  // TARGET_OS_SIMULATOR && defined(__IPHONE_27_3) && __IPHONE_OS_VERSION_MAX_ALLOWED >=
+        // __IPHONE_27_3
+
 @end
