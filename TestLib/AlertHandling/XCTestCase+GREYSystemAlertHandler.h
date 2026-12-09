@@ -20,7 +20,7 @@
 #import "GREYConstants.h"
 
 /**
- * Enum for specifying the type of System Alert Present
+ * Enum for specifying the type of System Alert Present.
  */
 typedef NS_ENUM(NSUInteger, GREYSystemAlertType) {
   /**
@@ -112,7 +112,7 @@ GREY_EXTERN CFTimeInterval const kSystemAlertVisibilityTimeout;
 /**
  * Denies all System Alerts by clicking on the button with <b>"Don't Allow"</b> as its label.
  * In case the denial button is something else, please use the
- * @c GREYSystemAlertHandler:grey_tapSystemDialogButtonWithText:withButtonsPressedOrder:error
+ * @c grey_tapSystemDialogButtonWithText:error:
  * method.
  *
  * @param[out] error Error that will be populated on failure. If @c NULL, the test

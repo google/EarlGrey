@@ -23,6 +23,7 @@
 #import "GREYTestApplicationDistantObject+Private.h"
 #import "GREYError.h"
 #import "GREYAppleInternals.h"
+#import "GREYSystemAlertHandler.h"
 
 
 #import "EarlGreyImpl+Private.h"
@@ -1068,41 +1069,41 @@ static GREYError *CreateRotationError(UIInterfaceOrientation interfaceOrientatio
 }
 
 - (NSString *)SystemAlertTextWithError:(NSError **)error {
-  return [[XCTestCase grey_currentTestCase] grey_systemAlertTextWithError:error];
+  return [[GREYSystemAlertHandler sharedHandler] systemAlertTextWithError:error];
 }
 
-/** Standalone API for XCTestCase::grey_systemAlertType:. */
+/** Standalone API for GREYSystemAlertHandler::systemAlertType. */
 - (GREYSystemAlertType)SystemAlertType {
-  return [[XCTestCase grey_currentTestCase] grey_systemAlertType];
+  return [[GREYSystemAlertHandler sharedHandler] systemAlertType];
 }
 
-/** Standalone API for XCTestCase::grey_acceptSystemDialogWithError:. */
+/** Standalone API for GREYSystemAlertHandler::acceptSystemDialogWithError:. */
 - (BOOL)AcceptSystemDialogWithError:(NSError **)error {
-  return [[XCTestCase grey_currentTestCase] grey_acceptSystemDialogWithError:error];
+  return [[GREYSystemAlertHandler sharedHandler] acceptSystemDialogWithError:error];
 }
 
-/** Standalone API for XCTestCase::grey_denySystemDialogWithError:. */
+/** Standalone API for GREYSystemAlertHandler::denySystemDialogWithError:. */
 - (BOOL)DenySystemDialogWithError:(NSError **)error {
-  return [[XCTestCase grey_currentTestCase] grey_denySystemDialogWithError:error];
+  return [[GREYSystemAlertHandler sharedHandler] denySystemDialogWithError:error];
 }
 
-/** Standalone API for XCTestCase::grey_tapSystemDialogButtonWithText:error:. */
+/** Standalone API for GREYSystemAlertHandler::tapSystemDialogButtonWithText:error:. */
 - (BOOL)TapSystemDialogButtonWithText:(NSString *)text error:(NSError **)error {
-  return [[XCTestCase grey_currentTestCase] grey_tapSystemDialogButtonWithText:text error:error];
+  return [[GREYSystemAlertHandler sharedHandler] tapSystemDialogButtonWithText:text error:error];
 }
 
-/** Standalone API for XCTestCase::grey_typeSystemAlertText:forPlaceholderText:error:. */
+/** Standalone API for GREYSystemAlertHandler::typeSystemAlertText:forPlaceholderText:error:. */
 - (BOOL)TypeSystemAlertText:(NSString *)textToType
          forPlaceholderText:(NSString *)placeholderText
                       error:(NSError **)error {
-  return [[XCTestCase grey_currentTestCase] grey_typeSystemAlertText:textToType
+  return [[GREYSystemAlertHandler sharedHandler] typeSystemAlertText:textToType
                                                   forPlaceholderText:placeholderText
                                                                error:error];
 }
 
-/** Standalone API for XCTestCase::grey_waitForAlertVisibility:withTimeout:. */
+/** Standalone API for GREYSystemAlertHandler::waitForAlertVisibility:withTimeout:. */
 - (BOOL)WaitForAlertVisibility:(BOOL)visible withTimeout:(CFTimeInterval)seconds {
-  return [[XCTestCase grey_currentTestCase] grey_waitForAlertVisibility:visible
+  return [[GREYSystemAlertHandler sharedHandler] waitForAlertVisibility:visible
                                                             withTimeout:seconds];
 }
 

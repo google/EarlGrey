@@ -11,6 +11,7 @@
 		278BF2B224C53D780005ECE1 /* GREYAssertDefaultConfiguration.m in Sources */ = {isa = PBXBuildFile; fileRef = 278BF2AF24C53D780005ECE1 /* GREYAssertDefaultConfiguration.m */; };
 		549DA72128E24A2B00A0AD84 /* GREYUILibUtils.m in Sources */ = {isa = PBXBuildFile; fileRef = 549DA71F28E24A2B00A0AD84 /* GREYUILibUtils.m */; };
 		5A1B2C3D4E5F6A7B8C9D0E11 /* GREYOrientationCompensation.m in Sources */ = {isa = PBXBuildFile; fileRef = 5A1B2C3D4E5F6A7B8C9D0E13 /* GREYOrientationCompensation.m */; };
+		5A1B2C3D4E5F6A7B8C9D0E21 /* GREYSystemAlertHandler.m in Sources */ = {isa = PBXBuildFile; fileRef = 5A1B2C3D4E5F6A7B8C9D0E23 /* GREYSystemAlertHandler.m */; };
 		6F49FDBD22E69D4E00CCE813 /* GREYDiagnosable.m in Sources */ = {isa = PBXBuildFile; fileRef = 6F49FDBC22E69D4C00CCE813 /* GREYDiagnosable.m */; };
 		6F8818B222B86F530006932D /* GREYAssertionBlock+Private.h in Headers */ = {isa = PBXBuildFile; fileRef = 6F8818B122B86F520006932D /* GREYAssertionBlock+Private.h */; };
 		6FCD8C7525942511002EF615 /* WKWebView+GREYApp.m in Sources */ = {isa = PBXBuildFile; fileRef = 6FCD8C7325942511002EF615 /* WKWebView+GREYApp.m */; };
@@ -438,6 +439,8 @@
 		549DA72028E24A2B00A0AD84 /* GREYUILibUtils.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = GREYUILibUtils.h; path = Utils/GREYUILibUtils.h; sourceTree = "<group>"; };
 		5A1B2C3D4E5F6A7B8C9D0E12 /* GREYOrientationCompensation.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = GREYOrientationCompensation.h; path = EarlGreyImpl/GREYOrientationCompensation.h; sourceTree = "<group>"; };
 		5A1B2C3D4E5F6A7B8C9D0E13 /* GREYOrientationCompensation.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; name = GREYOrientationCompensation.m; path = EarlGreyImpl/GREYOrientationCompensation.m; sourceTree = "<group>"; };
+		5A1B2C3D4E5F6A7B8C9D0E22 /* GREYSystemAlertHandler.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = GREYSystemAlertHandler.h; path = AlertHandling/GREYSystemAlertHandler.h; sourceTree = "<group>"; };
+		5A1B2C3D4E5F6A7B8C9D0E23 /* GREYSystemAlertHandler.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; name = GREYSystemAlertHandler.m; path = AlertHandling/GREYSystemAlertHandler.m; sourceTree = "<group>"; };
 		6F49FDBC22E69D4C00CCE813 /* GREYDiagnosable.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; name = GREYDiagnosable.m; path = CommonLib/GREYDiagnosable.m; sourceTree = "<group>"; };
 		6F8818B122B86F520006932D /* GREYAssertionBlock+Private.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = "GREYAssertionBlock+Private.h"; path = "CommonLib/Assertion/GREYAssertionBlock+Private.h"; sourceTree = "<group>"; };
 		6F9B2C1E22B18F15003132B0 /* GREYDiagnosable.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = GREYDiagnosable.h; path = CommonLib/GREYDiagnosable.h; sourceTree = "<group>"; };
@@ -882,6 +885,8 @@
 		FD50490C20FB230700261CBE /* AlertHandling */ = {
 			isa = PBXGroup;
 			children = (
+				5A1B2C3D4E5F6A7B8C9D0E22 /* GREYSystemAlertHandler.h */,
+				5A1B2C3D4E5F6A7B8C9D0E23 /* GREYSystemAlertHandler.m */,
 				FD50490D20FB231A00261CBE /* XCTestCase+GREYSystemAlertHandler.h */,
 				FD50490E20FB231A00261CBE /* XCTestCase+GREYSystemAlertHandler.m */,
 			);
@@ -1921,6 +1926,7 @@
 				FD2E76F12149E4860063EF7E /* GREYTestConfiguration.m in Sources */,
 				FD50492A20FB239900261CBE /* GREYElementInteractionProxy.m in Sources */,
 				5A1B2C3D4E5F6A7B8C9D0E11 /* GREYOrientationCompensation.m in Sources */,
+				5A1B2C3D4E5F6A7B8C9D0E21 /* GREYSystemAlertHandler.m in Sources */,
 				76CE2925285176DA0036A770 /* GREYDistantObjectUtils.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
