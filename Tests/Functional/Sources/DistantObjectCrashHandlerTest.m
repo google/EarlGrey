@@ -20,6 +20,7 @@
 #endif
 
 #import "EarlGrey.h"
+#import "XCTestCase+GREYTestPrivate.h"
 #import "BaseIntegrationTest.h"
 
 /**
@@ -240,6 +241,122 @@
     edoError = e;
   }
   XCTAssertTrue([edoError.description containsString:@"Stale remote object is used"]);
+}
+
+/**
+ * Tests direct calls to +[XCTestCase grey_checkAndInvokeHostApplicationCrashHandler] do not invoke
+ * the handler when the app-under-test has not crashed.
+ */
+- (void)testDirectCheckCrashHandlerDoesNotInvokeWhenAppRunning {
+  __block BOOL isHandlerCalled = NO;
+  [EarlGrey setHostApplicationCrashHandler:^{
+    isHandlerCalled = YES;
+  }];
+
+  [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
+  XCTAssertFalse(isHandlerCalled);
+}
+
+/**
+ * Tests direct calls to +[XCTestCase grey_checkAndInvokeHostApplicationCrashHandler] invoke the
+ * handler once per crash and again after the app relaunches and crashes.
+ */
+- (void)testDirectCheckCrashHandlerDeduplicatesAndInvokesAgainAfterRelaunch {
+  __block NSUInteger handlerInvocationCount = 0;
+  [EarlGrey setHostApplicationCrashHandler:^{
+    handlerInvocationCount++;
+  }];
+
+  [self.application terminate];
+  XCTAssertThrows(GREY_ALLOC_REMOTE_CLASS_IN_APP(UIView));
+
+  [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
+  [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
+  XCTAssertEqual(handlerInvocationCount, 1U);
+
+  [self.application launch];
+  [self.application terminate];
+  XCTAssertThrows(GREY_ALLOC_REMOTE_CLASS_IN_APP(UIView));
+
+  [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
+  XCTAssertEqual(handlerInvocationCount, 2U);
+}
+
+/**
+ * Tests direct calls to +[XCTestCase grey_checkAndInvokeHostApplicationCrashHandler] with a nil
+ * handler still mark the crash as handled.
+ */
+- (void)testDirectCheckCrashHandlerWithNilHandlerMarksCrashHandled {
+  [EarlGrey setHostApplicationCrashHandler:nil];
+  [self.application terminate];
+  XCTAssertThrows(GREY_ALLOC_REMOTE_CLASS_IN_APP(UIView));
+
+  [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
+
+  __block BOOL isHandlerCalled = NO;
+  [EarlGrey setHostApplicationCrashHandler:^{
+    isHandlerCalled = YES;
+  }];
+  [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
+  XCTAssertFalse(isHandlerCalled);
+}
+
+/**
+ * Tests direct calls to +[XCTestCase grey_checkAndInvokeHostApplicationCrashHandler] handle a
+ * self-clearing handler without deallocating the executing block.
+ */
+- (void)testDirectCheckCrashHandlerSelfClearingCompletesExecution {
+  __block NSUInteger handlerInvocationCount = 0;
+  __block BOOL completedAfterClearing = NO;
+  [EarlGrey setHostApplicationCrashHandler:^{
+    handlerInvocationCount++;
+    [EarlGrey setHostApplicationCrashHandler:nil];
+    [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
+    completedAfterClearing = YES;
+  }];
+
+  [self.application terminate];
+  XCTAssertThrows(GREY_ALLOC_REMOTE_CLASS_IN_APP(UIView));
+
+  [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
+  XCTAssertEqual(handlerInvocationCount, 1U);
+  XCTAssertTrue(completedAfterClearing);
+}
+
+/**
+ * Tests direct calls to +[XCTestCase grey_checkAndInvokeHostApplicationCrashHandler] from inside a
+ * non-clearing handler do not recurse infinitely.
+ */
+- (void)testDirectCheckCrashHandlerReentrantWithoutClearingDoesNotRecurse {
+  __block NSUInteger handlerInvocationCount = 0;
+  [EarlGrey setHostApplicationCrashHandler:^{
+    handlerInvocationCount++;
+    [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
+  }];
+
+  [self.application terminate];
+  XCTAssertThrows(GREY_ALLOC_REMOTE_CLASS_IN_APP(UIView));
+
+  [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
+  XCTAssertEqual(handlerInvocationCount, 1U);
+}
+
+/**
+ * Tests that setting a crash handler after a crash occurs (before any check marks it handled)
+ * still invokes the new handler on the subsequent crash check.
+ */
+- (void)testDirectCheckCrashHandlerInvokedWhenHandlerSetAfterCrashBeforeCheck {
+  [EarlGrey setHostApplicationCrashHandler:nil];
+  [self.application terminate];
+  XCTAssertThrows(GREY_ALLOC_REMOTE_CLASS_IN_APP(UIView));
+
+  __block BOOL isHandlerCalled = NO;
+  [EarlGrey setHostApplicationCrashHandler:^{
+    isHandlerCalled = YES;
+  }];
+
+  [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
+  XCTAssertTrue(isHandlerCalled);
 }
 
 @end

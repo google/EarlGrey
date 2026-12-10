@@ -518,6 +518,7 @@
 		FD50493920FB23E500261CBE /* XCTestCase+GREYTest.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; name = "XCTestCase+GREYTest.m"; path = "XCTestCase/XCTestCase+GREYTest.m"; sourceTree = "<group>"; };
 		FD50493A20FB23E500261CBE /* GREYTestCaseInvocation.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = GREYTestCaseInvocation.h; path = XCTestCase/GREYTestCaseInvocation.h; sourceTree = "<group>"; };
 		FD50493B20FB23E500261CBE /* XCTestCase+GREYTest.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = "XCTestCase+GREYTest.h"; path = "XCTestCase/XCTestCase+GREYTest.h"; sourceTree = "<group>"; };
+		FD50493F20FB23E500261CBE /* XCTestCase+GREYTestPrivate.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; name = "XCTestCase+GREYTestPrivate.h"; path = "XCTestCase/XCTestCase+GREYTestPrivate.h"; sourceTree = "<group>"; };
 		FD50493E20FB25BC00261CBE /* XCTest.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = XCTest.framework; path = Platforms/iPhoneOS.platform/Developer/Library/Frameworks/XCTest.framework; sourceTree = DEVELOPER_DIR; };
 		FD62395120F56A9700049E81 /* libCommonLib.a */ = {isa = PBXFileReference; explicitFileType = archive.ar; includeInIndex = 0; path = libCommonLib.a; sourceTree = BUILT_PRODUCTS_DIR; };
 		FD62398420F56B7500049E81 /* NSObject+GREYCommon.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; name = "NSObject+GREYCommon.m"; path = "CommonLib/Additions/NSObject+GREYCommon.m"; sourceTree = "<group>"; };
@@ -967,6 +968,7 @@
 				FD50493A20FB23E500261CBE /* GREYTestCaseInvocation.h */,
 				FD50493820FB23E500261CBE /* GREYTestCaseInvocation.m */,
 				FD50493B20FB23E500261CBE /* XCTestCase+GREYTest.h */,
+				FD50493F20FB23E500261CBE /* XCTestCase+GREYTestPrivate.h */,
 				FD50493920FB23E500261CBE /* XCTestCase+GREYTest.m */,
 			);
 			name = XCTestCase;

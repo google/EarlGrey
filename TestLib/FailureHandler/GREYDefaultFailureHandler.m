@@ -22,6 +22,7 @@
 #import "GREYFatalAsserts.h"
 #import "GREYThrowDefines.h"
 #import "GREYErrorConstants.h"
+#import "GREYFrameworkException.h"
 #import "GREYFailureHandlerHelpers.h"
 #import "GREYFailureScreenshotSaver.h"
 #import "XCTestCase+GREYTest.h"
@@ -43,7 +44,11 @@
   GREYThrowOnNilParameter(exception);
   XCTestCase *currentTestCase = [XCTestCase grey_currentTestCase];
   NSString *log = [self logForException:exception details:details currentTestCase:currentTestCase];
-  [currentTestCase grey_markAsFailedAtLine:_lineNumber inFile:_fileName description:log];
+  if (currentTestCase) {
+    [currentTestCase grey_markAsFailedAtLine:_lineNumber inFile:_fileName description:log];
+  } else {
+    [[GREYFrameworkException exceptionWithName:exception.name reason:log userInfo:nil] raise];
+  }
 }
 
 /**

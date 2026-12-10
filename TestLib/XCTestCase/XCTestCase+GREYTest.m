@@ -15,6 +15,7 @@
 //
 
 #import "XCTestCase+GREYTest.h"
+#import "XCTestCase+GREYTestPrivate.h"
 
 #import <UIKit/UIKit.h>
 #include <objc/runtime.h>
@@ -54,7 +55,7 @@ NSString *const kGREYXCTestCaseInstanceDidFail = @"GREYXCTestCaseInstanceDidFail
 NSString *const kGREYXCTestCaseInstanceDidFinish = @"GREYXCTestCaseInstanceDidFinish";
 NSString *const kGREYXCTestCaseNotificationKey = @"GREYXCTestCaseNotificationKey";
 
-@interface XCTestCase (GREYTestPrivate)
+@interface XCTestCase (GREYTestInternal)
 - (void)grey_sendNotification:(NSString *)notificationName;
 - (void)saveXCUITestRelatedScreenshot;
 @end
@@ -119,12 +120,7 @@ static void SwizzleSetUp(Class klass) {
       ^(XCTestCase *testCase) {
         gFailureCount = testCase.testRun.failureCount;
         [testCase grey_sendNotification:kGREYXCTestCaseInstanceWillSetUp];
-        CheckUnhandledHostApplicationCrashWithHandler(^{
-          if (gHostApplicationCrashHandler) {
-            gHostApplicationCrashHandler();
-          }
-          return YES;
-        });
+        [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
       },
       ^(XCTestCase *testCase) {
         [testCase grey_sendNotification:kGREYXCTestCaseInstanceDidSetUp];
@@ -137,12 +133,7 @@ static void SwizzleTearDown(Class klass) {
       ^(XCTestCase *testCase) {
         [testCase saveXCUITestRelatedScreenshot];
         [testCase grey_sendNotification:kGREYXCTestCaseInstanceWillTearDown];
-        CheckUnhandledHostApplicationCrashWithHandler(^{
-          if (gHostApplicationCrashHandler) {
-            gHostApplicationCrashHandler();
-          }
-          return YES;
-        });
+        [XCTestCase grey_checkAndInvokeHostApplicationCrashHandler];
       },
       nil);
 }
@@ -217,6 +208,17 @@ static void SwizzleTearDownWithCompletionHandler(Class klass) {
     return NO;
   });
   gHostApplicationCrashHandler = hostApplicationCrashHandler;
+}
+
++ (void)grey_checkAndInvokeHostApplicationCrashHandler {
+  CheckUnhandledHostApplicationCrashWithHandler(^{
+    // Retain a local strong copy so self-clearing handlers cannot deallocate the active block.
+    void (^crashHandler)(void) = gHostApplicationCrashHandler;
+    if (crashHandler) {
+      crashHandler();
+    }
+    return YES;
+  });
 }
 
 + (XCTestCase *)grey_currentTestCase {
@@ -429,8 +431,11 @@ static void CheckUnhandledHostApplicationCrashWithHandler(BOOL (^handler)(void))
     // testDistantObject.hostPort won't be 0 if testDistantObject.hostApplicationStopped is true.
     uint16_t currentHostPort = testDistantObject.hostPort;
     if (currentHostPort != gHostApplicationPortForLastCrash) {
-      if (handler()) {
-        gHostApplicationPortForLastCrash = currentHostPort;
+      // Pre-update before invoking handler() to prevent infinite recursion on re-entrant checks.
+      uint16_t previousHostPort = gHostApplicationPortForLastCrash;
+      gHostApplicationPortForLastCrash = currentHostPort;
+      if (!handler()) {
+        gHostApplicationPortForLastCrash = previousHostPort;
       }
     }
   }
