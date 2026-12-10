@@ -64,6 +64,15 @@ static SEL gTextFieldShouldClearSelector;
 static SEL gTextFieldShouldChangeCharactersSelector;
 static Protocol *gTextInputProtocol;
 
+#if TARGET_OS_IOS
+// Press duration for toggling UISwitch controls on iOS 26+. Holding for
+// kGREYLongPressDefaultDuration (0.7s) triggers Liquid Glass thumb magnification that can
+// intermittently cancel on lift without toggling, while a 0s tap can be dropped under simulator
+// load. 0.15s registers reliably while staying well below both Liquid Glass magnification and 0.5s
+// UILongPressGestureRecognizer thresholds.
+static const CFTimeInterval kGREYSwitchTogglePressDuration = 0.15;
+#endif  // TARGET_OS_IOS
+
 @implementation GREYActions
 
 + (void)initialize {
@@ -261,8 +270,11 @@ static Protocol *gTextInputProtocol;
 + (id<GREYAction>)actionForTurnSwitchOn:(BOOL)on {
 #if TARGET_OS_IOS
   NSString *diagnosticsID = GREYCorePrefixedDiagnosticsID(@"toggleSwitch");
-  id<GREYAction> action =
-      [GREYActions actionForLongPressWithDuration:kGREYLongPressDefaultDuration];
+  CFTimeInterval pressDuration = kGREYLongPressDefaultDuration;
+  if (@available(iOS 26, *)) {
+    pressDuration = kGREYSwitchTogglePressDuration;
+  }
+  id<GREYAction> action = [GREYActions actionForLongPressWithDuration:pressDuration];
   return ActionForTurnSwitchOn(on, diagnosticsID, action);
 #else
   return nil;
@@ -272,7 +284,12 @@ static Protocol *gTextInputProtocol;
 + (id<GREYAction>)actionForTurnSwitchOnWithShortTap:(BOOL)on {
 #if TARGET_OS_IOS
   NSString *diagnosticsID = GREYCorePrefixedDiagnosticsID(@"toggleSwitchWithShortTap");
-  id<GREYAction> action = [GREYActions actionForTap];
+  id<GREYAction> action;
+  if (@available(iOS 26, *)) {
+    action = [GREYActions actionForLongPressWithDuration:kGREYSwitchTogglePressDuration];
+  } else {
+    action = [GREYActions actionForTap];
+  }
   return ActionForTurnSwitchOn(on, diagnosticsID, action);
 #else
   return nil;
@@ -687,7 +704,9 @@ __unused static id<GREYAction> ActionForTurnSwitchOn(BOOL on, NSString *diagnost
                             performBlock:^BOOL(id switchView, __strong NSError **errorOrNil) {
                               __block BOOL toggleSwitch = NO;
                               grey_dispatch_sync_on_main_thread(^{
-                                BOOL isOn = [[switchView accessibilityValue] boolValue];
+                                BOOL isOn = [switchView respondsToSelector:@selector(isOn)]
+                                                ? [switchView isOn]
+                                                : [[switchView accessibilityValue] boolValue];
                                 toggleSwitch = !!isOn != !!on;
                               });
                               if (toggleSwitch) {

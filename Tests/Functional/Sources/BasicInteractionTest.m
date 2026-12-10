@@ -397,21 +397,20 @@ static const CFTimeInterval kDrainWaitUpperBoundTolerance = 5.0;
  */
 - (void)testInteractionWithSwitchWithShortTap {
   [self openTestViewNamed:@"Switch Views"];
-  [[EarlGrey selectElementWithMatcher:grey_allOf(grey_accessibilityID(@"switch1"),
-                                                 GREYInteractable(), nil)]
-      performAction:GREYTurnSwitchOnWithShortTap(NO)];
-
-  [[EarlGrey selectElementWithMatcher:grey_allOf(grey_accessibilityID(@"switch1"),
-                                                 GREYInteractable(), nil)]
-      performAction:GREYTurnSwitchOnWithShortTap(YES)];
-
-  [[EarlGrey selectElementWithMatcher:grey_allOf(grey_accessibilityID(@"switch1"),
-                                                 GREYInteractable(), nil)]
-      performAction:GREYTurnSwitchOnWithShortTap(YES)];
-
-  [[EarlGrey selectElementWithMatcher:grey_allOf(grey_accessibilityID(@"switch1"),
-                                                 GREYInteractable(), nil)]
-      performAction:GREYTurnSwitchOnWithShortTap(NO)];
+  id<GREYMatcher> switchMatcher =
+      grey_allOf(grey_accessibilityID(@"switch1"), GREYInteractable(), nil);
+  // On iOS 26+, GREYTurnSwitchOnWithShortTap uses a 0.15s press that reliably toggles UISwitch.
+  // On earlier iOS versions it retains the legacy 0s tap, which does not reliably toggle UISwitch
+  // on real devices, so only assert post-action state on iOS 26+.
+  for (NSNumber *targetState in @[ @NO, @YES, @YES, @NO ]) {
+    BOOL on = targetState.boolValue;
+    [[EarlGrey selectElementWithMatcher:switchMatcher]
+        performAction:GREYTurnSwitchOnWithShortTap(on)];
+    if (@available(iOS 26, *)) {
+      [[EarlGrey selectElementWithMatcher:switchMatcher]
+          assertWithMatcher:GREYSwitchWithOnState(on)];
+    }
+  }
 }
 
 /**
