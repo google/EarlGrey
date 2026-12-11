@@ -59,6 +59,73 @@
   XCTAssertEqualObjects(error.domain, kGREYInteractionErrorDomain);
 }
 
+- (void)testSimpleRemoteAssertionBlockWithCompletionHandler {
+  __block BOOL asserted = NO;
+  GREYAssertionBlock *assertionBlock =
+      [GREYAssertionBlock assertionWithName:@"Test"
+                    assertionBlockWithError:^BOOL(id element, NSError *__strong *errorOrNil) {
+                      asserted = YES;
+                      return (UIView *)element != nil;
+                    }];
+  XCTestExpectation *expectation = [self expectationWithDescription:@"Assertion completion"];
+  __block id<GREYInteraction> callbackInteraction = nil;
+  __block NSError *callbackError = nil;
+  __block BOOL calledOnMainThread = NO;
+  id<GREYInteraction> interaction = [EarlGrey selectElementWithMatcher:grey_keyWindow()];
+  [interaction assert:assertionBlock
+      completionHandler:^(id<GREYInteraction> completedInteraction, NSError *_Nullable error) {
+        calledOnMainThread = [NSThread isMainThread];
+        callbackInteraction = completedInteraction;
+        callbackError = error;
+        [expectation fulfill];
+      }];
+  [self waitForExpectations:@[ expectation ] timeout:5];
+  XCTAssertTrue(calledOnMainThread);
+  XCTAssertTrue(asserted);
+  XCTAssertEqual(callbackInteraction, interaction);
+  XCTAssertNil(callbackError);
+}
+
+- (void)testSimpleRemoteAssertionBlockErrorWithCompletionHandler {
+  GREYAssertionBlock *assertionBlock =
+      [GREYAssertionBlock assertionWithName:@"Test"
+                    assertionBlockWithError:^BOOL(id element, NSError *__strong *errorOrNil) {
+                      return NO;
+                    }];
+  XCTestExpectation *expectation = [self expectationWithDescription:@"Assertion error completion"];
+  __block id<GREYInteraction> callbackInteraction = nil;
+  __block NSError *callbackError = nil;
+  __block BOOL calledOnMainThread = NO;
+  id<GREYInteraction> interaction = [EarlGrey selectElementWithMatcher:grey_keyWindow()];
+  [interaction assert:assertionBlock
+      completionHandler:^(id<GREYInteraction> completedInteraction, NSError *_Nullable error) {
+        calledOnMainThread = [NSThread isMainThread];
+        callbackInteraction = completedInteraction;
+        callbackError = error;
+        [expectation fulfill];
+      }];
+  [self waitForExpectations:@[ expectation ] timeout:5];
+  XCTAssertTrue(calledOnMainThread);
+  XCTAssertEqual(callbackInteraction, interaction);
+  XCTAssertNotNil(callbackError);
+  XCTAssertEqualObjects(callbackError.domain, kGREYInteractionErrorDomain);
+}
+
+- (void)testSimpleRemoteAssertionNilAssertionWithCompletionHandler {
+  __block BOOL completionCalled = NO;
+  id<GREYInteraction> interaction = [EarlGrey selectElementWithMatcher:grey_keyWindow()];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wnonnull"
+  XCTAssertThrowsSpecificNamed(
+      [interaction assert:nil
+          completionHandler:^(id<GREYInteraction> completedInteraction, NSError *_Nullable error) {
+            completionCalled = YES;
+          }],
+      NSException, NSInternalInconsistencyException);
+#pragma clang diagnostic pop
+  XCTAssertFalse(completionCalled);
+}
+
 - (void)testSimpleRemoteMatcherBlockInTest {
   __block BOOL foo = NO;
   [[EarlGrey selectElementWithMatcher:grey_keyWindow()] assertWithMatcher:GREYNotNil()];

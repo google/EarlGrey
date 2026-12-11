@@ -172,12 +172,12 @@ private func GREYAssert(
 ///
 /// - Parameters:
 ///   - classVal: The target class. Although the target class does not need to be marked `@objc`, it
-///               does need to inherit from `NSObject` or a subclass.
+///     does need to inherit from `NSObject` or a subclass.
 ///
 /// - Returns: A proxy object that is masquerading as the target class.
 ///
 /// - Attention: EarlGrey only supports initializers, methods, and properties that are marked
-///              `@objc dynamic`. Trying to call other types of methods will crash the test process.
+///   `@objc dynamic`. Trying to call other types of methods will crash the test process.
 public func GREYRemoteClassInApp<T: NSObject>(_ classVal: T.Type) -> T.Type {
   let portNumber = GREYTestApplicationDistantObject.sharedInstance.hostPort
   let hostPort = EDOHostPort(port: portNumber, name: nil, deviceSerialNumber: nil)
@@ -274,6 +274,19 @@ extension GREYInteraction {
     error: NSErrorPointer
   ) -> Self {
     return self.__assert(with: matcher(), error: error)
+  }
+
+  /// Asynchronous version of `assert`.
+  ///
+  ///
+  /// - Parameter assertion: The assertion to be evaluated.
+  /// - Returns: The current GREYInteraction instance.
+  @available(iOS 13, *)
+  @discardableResult public func assert(_ assertion: GREYAssertion) async throws
+    -> GREYInteraction
+  {
+    // Use `!` to invoke the optional __assert(_:) because the method always exists in test.
+    return try await self.__assert!(assertion)
   }
 
   /// Asynchronous version of `assert`.

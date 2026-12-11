@@ -93,6 +93,19 @@
   return self;
 }
 
+- (void)assert:(id<GREYAssertion>)assertion
+    completionHandler:(void (^)(id<GREYInteraction>, NSError *))completionHandler {
+  GREYThrowOnNilParameterWithMessage(assertion, @"Assertion can't be nil.");
+  __block __strong GREYError *error = nil;
+  GREYExecuteAsyncBlockInBackgroundQueue(
+      ^{
+        [self->_remoteElementInteraction assert:assertion error:&error];
+      },
+      ^{
+        completionHandler(self, error ? [[GREYError alloc] initWithError:error] : nil);
+      });
+}
+
 - (id<GREYInteraction>)assertWithMatcher:(id<GREYMatcher>)matcher {
   return [self assertWithMatcher:matcher error:nil];
 }

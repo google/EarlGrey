@@ -85,6 +85,32 @@ class SwiftTests: XCTestCase {
     try await EarlGrey.selectElement(with: matcher).perform(action).assert(assertionMatcher)
   }
 
+  /// Verifies that GREYInteraction.assert(_:) with a GREYAssertion runs in an async test.
+  func testAssertWithAssertionAsync() async throws {
+    var asserted = false
+    let assertion = try XCTUnwrap(
+      GREYAssertionBlock(name: "AsyncAssertion") { element, _ in
+        asserted = true
+        return element != nil
+      })
+    try await EarlGrey.selectElement(with: GREYKeyWindow()).assert(assertion)
+    XCTAssertTrue(asserted)
+  }
+
+  /// Verifies that GREYInteraction.assert(_:) with a failing GREYAssertion throws in an async test.
+  func testAssertWithAssertionAsyncError() async throws {
+    let assertion = try XCTUnwrap(
+      GREYAssertionBlock(name: "FailingAsyncAssertion") { _, _ in
+        return false
+      })
+    do {
+      try await EarlGrey.selectElement(with: GREYKeyWindow()).assert(assertion)
+      XCTFail("Expected assert(_:) to throw when assertion fails")
+    } catch let error as NSError {
+      XCTAssertEqual(error.domain, kGREYInteractionErrorDomain)
+    }
+  }
+
   func testFastTyping() {
     openTestView(named: "Typing Views")
     #if swift(>=4.2)
