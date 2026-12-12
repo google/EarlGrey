@@ -19,8 +19,11 @@
 #include <dlfcn.h>
 #include <fishhook.h>
 #include <libkern/OSAtomic.h>
+#include <mach-o/dyld.h>
 #include <stdatomic.h>  // IWYU pragma: no_include "stdatomic.h"
 #include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
 
 #import "GREYFatalAsserts.h"
 #import "GREYThrowDefines.h"
@@ -192,6 +195,42 @@ static void GREYDispatchSyncF(dispatch_queue_t queue, void *context, dispatch_fu
 }
 
 /**
+ * The dispatch_* rebindings. Static since dyld calls GREYRebindImage again for images loaded later.
+ */
+static struct rebinding gRebindings[] = {
+    {.name = "dispatch_after", .replacement = GREYDispatchAfter},
+    {.name = "dispatch_async", .replacement = GREYDispatchAsync},
+    {.name = "dispatch_sync", .replacement = GREYDispatchSync},
+    {.name = "dispatch_after_f", .replacement = GREYDispatchAfterF},
+    {.name = "dispatch_async_f", .replacement = GREYDispatchAsyncF},
+    {.name = "dispatch_sync_f", .replacement = GREYDispatchSyncF},
+};
+
+/**
+ * Rebinds dispatch_* in the image at @c header, except in sanitizer runtimes. A sanitizer runtime
+ * interposes dispatch_* itself and calls the real function through its own lazy symbol pointer;
+ * rebinding that pointer to the GREYDispatch* functions, which call the dlsym(RTLD_DEFAULT) result
+ * (the runtime's wrapper), makes the two call each other until the stack overflows
+ * (https://github.com/facebook/fishhook/issues/47). Skipping only the runtime image keeps queue
+ * tracking in sanitized processes on real devices.
+ *
+ * @param header The Mach-O header of the image being added.
+ * @param slide  The ASLR slide of the image.
+ */
+static void GREYRebindImage(const struct mach_header *header, intptr_t slide) {
+  Dl_info info;
+  if (dladdr(header, &info) && info.dli_fname && strstr(info.dli_fname, "/libclang_rt.")) {
+    return;
+  }
+  int failure = rebind_symbols_image((void *)header, slide, gRebindings,
+                                     sizeof(gRebindings) / sizeof(gRebindings[0]));
+  // Runs under dyld's loader lock and fails only when malloc fails, so avoid ObjC and exceptions.
+  if (failure) {
+    abort();
+  }
+}
+
+/**
  * The GREYDispatchQueueInterposer class, if present. If not-nil, then this dispatch queue tracker
  * class will not track any dispatch queues or related calls.
  */
@@ -232,17 +271,9 @@ static Class gInterposerClass;
     GREYFatalAssertWithMessage(gOriginalDispatchSyncF,
                                @"Pointer to dispatch_sync_f must not be NULL");
 
-    // Rebind symbols dispatch_* to point to our own implementation.
-    struct rebinding rebindings[] = {
-        {"dispatch_after", GREYDispatchAfter, NULL},
-        {"dispatch_async", GREYDispatchAsync, NULL},
-        {"dispatch_sync", GREYDispatchSync, NULL},
-        {"dispatch_after_f", GREYDispatchAfterF, NULL},
-        {"dispatch_async_f", GREYDispatchAsyncF, NULL},
-        {"dispatch_sync_f", GREYDispatchSyncF, NULL},
-    };
-    int failure = rebind_symbols(rebindings, sizeof(rebindings) / sizeof(rebindings[0]));
-    GREYFatalAssertWithMessage(!failure, @"rebinding symbols failed");
+    // Rebind symbols dispatch_* to point to our own implementation, in every image currently loaded
+    // and in any loaded later.
+    _dyld_register_func_for_add_image(GREYRebindImage);
   }
 }
 
@@ -250,9 +281,9 @@ static Class gInterposerClass;
 
 + (instancetype)trackerForDispatchQueue:(dispatch_queue_t)queue {
   GREYThrowOnNilParameter(queue);
-  // GREYDispatchQueueTracker uses fishhook for tracking dispatch_ calls. There is an infinite
-  // recursion issue with fishhook and sanitizers - https://github.com/facebook/fishhook/issues/47
-  // For sanitizers we track using GREYDispatchQueueInterposer instead which uses DYLD_INTERPOSE.
+  // GREYDispatchQueueTracker uses fishhook for tracking dispatch_ calls (see GREYRebindImage, which
+  // skips sanitizer runtime images to avoid https://github.com/facebook/fishhook/issues/47). When
+  // GREYDispatchQueueInterposer is loaded, it tracks using DYLD_INTERPOSE instead.
   if (gInterposerClass) {
     return [gInterposerClass interposeDispatchQueue:queue];
   }
