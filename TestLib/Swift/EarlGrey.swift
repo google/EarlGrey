@@ -149,6 +149,41 @@ public func GREYWaitForAppToIdle(
     details: error.debugDescription, file: file, line: line)
 }
 
+/// Asynchronously waits for the application to idle on a background queue of the test without
+/// spinning the caller's runloop.
+///
+/// - Throws: An error if the application fails to idle before the interaction timeout.
+@available(iOS 13, *)
+public func GREYWaitForAppToIdle() async throws {
+  try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    GREYWaitForAppToIdleWithCompletionHandler { error in
+      if let error = error {
+        continuation.resume(throwing: error)
+      } else {
+        continuation.resume()
+      }
+    }
+  }
+}
+
+/// Asynchronously waits for the application to idle within a timeout on a background queue of the
+/// test without spinning the caller's runloop.
+///
+/// - Parameter timeout: The timeout within which the application must idle.
+/// - Throws: An error if the application fails to idle before `timeout`.
+@available(iOS 13, *)
+public func GREYWaitForAppToIdle(_ timeout: CFTimeInterval) async throws {
+  try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    GREYWaitForAppToIdleWithTimeoutAndCompletionHandler(timeout) { error in
+      if let error = error {
+        continuation.resume(throwing: error)
+      } else {
+        continuation.resume()
+      }
+    }
+  }
+}
+
 private func GREYAssert(
   _ expression: @autoclosure () -> Bool,
   _ reason: @autoclosure () -> String = "Generic EarlGrey Assertion Failed.",

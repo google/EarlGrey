@@ -21,6 +21,9 @@
 #import "GREYUIThreadExecutor.h"
 #import "GREYConfigKey.h"
 #import "GREYConfiguration.h"
+#import "GREYError+Private.h"
+#import "GREYError.h"
+#import "GREYErrorConstants.h"
 #import "GREYRemoteExecutor.h"
 
 BOOL GREYWaitForAppToIdleWithError(NSError **waitError) {
@@ -42,6 +45,46 @@ BOOL GREYWaitForAppToIdleWithTimeoutAndError(CFTimeInterval timeoutInSeconds, NS
     }
   }
   return success;
+}
+
+void GREYWaitForAppToIdleWithCompletionHandler(void (^completionHandler)(NSError *waitError)) {
+  CFTimeInterval interactionTimeout = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration);
+  GREYWaitForAppToIdleWithTimeoutAndCompletionHandler(interactionTimeout, completionHandler);
+}
+
+void GREYWaitForAppToIdleWithTimeoutAndCompletionHandler(
+    CFTimeInterval timeoutInSeconds, void (^completionHandler)(NSError *waitError)) {
+  __block BOOL success = NO;
+  __block NSError *error = nil;
+  GREYExecuteAsyncBlockInBackgroundQueue(
+      ^{
+        @try {
+          success = [[GREYUIThreadExecutor sharedInstance] executeSyncWithTimeout:timeoutInSeconds
+                                                                            block:nil
+                                                                            error:&error];
+          if (!success) {
+            if (error) {
+              // Materialize the remote app GREYError locally off the main thread while still
+              // inside @try, matching GREYElementInteractionProxy.
+              error = [[GREYError alloc] initWithError:(GREYError *)error];
+            } else {
+              error = GREYErrorMake(kGREYUIThreadExecutorErrorDomain,
+                                    kGREYUIThreadExecutorTimeoutErrorCode,
+                                    @"Unknown error in GREYWaitForAppToIdleWithTimeout.");
+            }
+          }
+        } @catch (NSException *exception) {
+          success = NO;
+          NSString *reason =
+              exception.reason
+                  ? [NSString stringWithFormat:@"%@: %@", exception.name, exception.reason]
+                  : (exception.name ?: @"Unknown exception");
+          error = GREYErrorMake(kGREYGenericErrorDomain, kGREYGenericErrorCode, reason);
+        }
+      },
+      ^{
+        completionHandler(success ? nil : error);
+      });
 }
 
 void GREYWaitForTime(CFTimeInterval time) {

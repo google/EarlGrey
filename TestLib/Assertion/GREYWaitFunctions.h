@@ -34,7 +34,7 @@
  *
  * @return @c YES if the application idled successfully. @c NO otherwise.
  */
-GREY_EXTERN BOOL GREYWaitForAppToIdleWithError(NSError **waitError);
+GREY_EXTERN BOOL GREYWaitForAppToIdleWithError(NSError *_Nullable *_Nullable waitError);
 
 /**
  * Waits for the application under test to idle before the specified timeout.
@@ -47,8 +47,31 @@ GREY_EXTERN BOOL GREYWaitForAppToIdleWithError(NSError **waitError);
  * @return @c YES if the application idled successfully before the timeout.
  *         @c NO otherwise.
  */
-GREY_EXTERN BOOL GREYWaitForAppToIdleWithTimeoutAndError(
-    CFTimeInterval timeoutInSeconds, NSError **waitError);
+GREY_EXTERN BOOL GREYWaitForAppToIdleWithTimeoutAndError(CFTimeInterval timeoutInSeconds,
+                                                         NSError *_Nullable *_Nullable waitError);
+
+/**
+ * Asynchronously waits for the application under test to idle on a background execution queue,
+ * invoking @c completionHandler on the main thread when complete.
+ *
+ * @param completionHandler Called on the main thread with @c nil if the application idled
+ *                          successfully, or an @c NSError otherwise.
+ */
+GREY_EXTERN void GREYWaitForAppToIdleWithCompletionHandler(
+    void (^_Nonnull completionHandler)(NSError *_Nullable waitError));
+
+/**
+ * Asynchronously waits for the application under test to idle before @c timeoutInSeconds on a
+ * background execution queue, invoking @c completionHandler on the main thread when complete.
+ *
+ * @param timeoutInSeconds  A CFTimeInterval in seconds specifying by when the application should
+ *                          idle.
+ * @param completionHandler Called on the main thread with @c nil if the application idled
+ *                          successfully before the timeout, or an @c NSError otherwise.
+ */
+GREY_EXTERN void GREYWaitForAppToIdleWithTimeoutAndCompletionHandler(
+    CFTimeInterval timeoutInSeconds,
+    void (^_Nonnull completionHandler)(NSError *_Nullable waitError));
 
 /**
  * Processes other requests in the current thread's runloop for @c time, then
