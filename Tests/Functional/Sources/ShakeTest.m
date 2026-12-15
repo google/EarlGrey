@@ -15,6 +15,7 @@
 //
 
 #import "EarlGrey.h"
+#import "GREYHostApplicationDistantObject+AnimationsTest.h"
 #import "BaseIntegrationTest.h"
 
 @interface ShakeTest : BaseIntegrationTest
@@ -37,6 +38,48 @@
   [EarlGrey shakeDeviceWithError:nil];
   [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"lastTapped")]
       assertWithMatcher:GREYText([NSString stringWithFormat:@"Device Was Shaken"])];
+}
+
+- (void)testDeviceShakeWithCompletionHandler {
+  XCTestExpectation *expectation = [self expectationWithDescription:@"Device shaken"];
+  [EarlGrey shakeDeviceWithCompletionHandler:^(NSError *error) {
+    XCTAssertTrue([NSThread isMainThread]);
+    XCTAssertNil(error);
+    [expectation fulfill];
+  }];
+  NSTimeInterval timeout = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration) + 5.0;
+  [self waitForExpectationsWithTimeout:timeout handler:nil];
+
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"lastTapped")]
+      assertWithMatcher:GREYText(@"Device Was Shaken")];
+}
+
+- (void)testDeviceShakeWithNilCompletionHandler {
+  [EarlGrey shakeDeviceWithCompletionHandler:nil];
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"lastTapped")]
+      assertWithMatcher:GREYText(@"Device Was Shaken")];
+}
+
+- (void)testDeviceShakeWithCompletionHandlerTimeout {
+  UIWindow *mainWindow =
+      [[[GREY_REMOTE_CLASS_IN_APP(UIApplication) sharedApplication] windows] firstObject];
+  UIView *animatingView = [[GREYHostApplicationDistantObject sharedInstance]
+      viewWithAnimatingSublayerAddedToView:mainWindow
+                                forKeyPath:@"shakeDeviceTimeout"];
+  GREYExecuteBlockWithConfigurationOverride(kGREYConfigKeyInteractionTimeoutDuration, @(0.1), ^{
+    XCTestExpectation *expectation = [self expectationWithDescription:@"Device shake timed out"];
+    [EarlGrey shakeDeviceWithCompletionHandler:^(NSError *error) {
+      XCTAssertTrue([NSThread isMainThread]);
+      XCTAssertNotNil(error);
+      XCTAssertFalse([error isProxy]);
+      XCTAssertTrue([error isKindOfClass:[GREYError class]]);
+      XCTAssertEqualObjects(error.domain, kGREYUIThreadExecutorErrorDomain);
+      XCTAssertEqual(error.code, kGREYUIThreadExecutorTimeoutErrorCode);
+      [expectation fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:10 handler:nil];
+  });
+  [animatingView removeFromSuperview];
 }
 
 @end

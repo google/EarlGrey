@@ -254,6 +254,22 @@ public struct EarlGrey {
     return try EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).shakeDevice()
   }
 
+  @available(iOS 13, *)
+  public static func shakeDevice(
+    file: StaticString = #file,
+    line: UInt = #line
+  ) async throws {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).shakeDevice { error in
+        if let error = error {
+          continuation.resume(throwing: error)
+        } else {
+          continuation.resume()
+        }
+      }
+    }
+  }
+
   public static func handle(
     _ exception: GREYFrameworkException,
     details: String,
@@ -271,11 +287,44 @@ public struct EarlGrey {
     try EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).dismissKeyboard()
   }
 
+  @available(iOS 13, *)
+  public static func dismissKeyboard(
+    file: StaticString = #file,
+    line: UInt = #line
+  ) async throws {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).dismissKeyboard { error in
+        if let error = error {
+          continuation.resume(throwing: error)
+        } else {
+          continuation.resume()
+        }
+      }
+    }
+  }
+
   public static func isKeyboardShown(
     file: StaticString = #file,
     line: UInt = #line
   ) throws -> Bool {
     return try EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).isKeyboardShown()
+  }
+
+  @available(iOS 13, *)
+  public static func isKeyboardShown(
+    file: StaticString = #file,
+    line: UInt = #line
+  ) async throws -> Bool {
+    return try await withCheckedThrowingContinuation { continuation in
+      EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).isKeyboardShown {
+        isShown, error in
+        if let error = error {
+          continuation.resume(throwing: error)
+        } else {
+          continuation.resume(returning: isShown)
+        }
+      }
+    }
   }
 
   @available(iOS 11.0, *)

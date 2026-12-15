@@ -305,6 +305,32 @@ class SwiftTests: XCTestCase {
       .assert(grey_text("Device Was Shaken"))
   }
 
+  func testShakeAsync() async throws {
+    try await openTestView(named: "Rotated Views")
+    try await EarlGrey.shakeDevice()
+    try await EarlGrey.selectElement(with: grey_accessibilityID("lastTapped"))
+      .assert(grey_text("Device Was Shaken"))
+  }
+
+  func testShakeAsyncTimeout() async throws {
+    try await openTestView(named: "Network Test")
+    GREYConfiguration.shared.setValue(
+      NSNumber(value: GREYAppState.pendingNetworkRequest.rawValue),
+      forConfigKey: GREYConfigKey.ignoreAppStates)
+    try await EarlGrey.selectElement(with: grey_text("Infinite Request")).perform(grey_tap())
+    GREYConfiguration.shared.setValue(0, forConfigKey: GREYConfigKey.ignoreAppStates)
+    GREYConfiguration.shared.setValue(0.1, forConfigKey: GREYConfigKey.interactionTimeoutDuration)
+    do {
+      try await EarlGrey.shakeDevice()
+      XCTFail("Expected shakeDevice() to throw on timeout")
+    } catch let error as NSError {
+      XCTAssertFalse(error.isProxy())
+      XCTAssertTrue(error is GREYError)
+      XCTAssertEqual(error.domain, kGREYUIThreadExecutorErrorDomain)
+      XCTAssertEqual(error.code, GREYUIThreadExecutorErrorCode.timeoutErrorCode.rawValue)
+    }
+  }
+
   func testDismissKeyboard() throws {
     openTestView(named: "Typing Views")
     EarlGrey.selectElement(with: grey_accessibilityID("TypingTextField"))
@@ -321,6 +347,75 @@ class SwiftTests: XCTestCase {
       .assert(grey_notVisible())
     EarlGrey.selectElement(with: grey_accessibilityID("TypingTextField"))
       .assert(grey_text("Foo Bar"))
+  }
+
+  func testDismissKeyboardAsync() async throws {
+    try await openTestView(named: "Typing Views")
+    try await EarlGrey.selectElement(with: grey_accessibilityID("TypingTextField"))
+      .perform(grey_tap())
+    try await EarlGrey.selectElement(with: GREYAccessibilityLabel("E"))
+      .assert(grey_sufficientlyVisible())
+    try await EarlGrey.selectElement(with: grey_accessibilityID("TypingTextField"))
+      .perform(grey_typeText("Foo Bar"))
+    try await EarlGrey.selectElement(with: GREYAccessibilityLabel("e"))
+      .assert(grey_sufficientlyVisible())
+
+    try await EarlGrey.dismissKeyboard()
+
+    try await EarlGrey.selectElement(with: GREYAccessibilityLabel("e"))
+      .assert(grey_notVisible())
+    let isShown = try await EarlGrey.isKeyboardShown()
+    XCTAssertFalse(isShown)
+    try await EarlGrey.selectElement(with: grey_accessibilityID("TypingTextField"))
+      .assert(grey_text("Foo Bar"))
+  }
+
+  func testDismissKeyboardAsyncError() async throws {
+    try await openTestView(named: "Typing Views")
+    do {
+      try await EarlGrey.dismissKeyboard()
+      XCTFail("Expected dismissKeyboard() to throw when keyboard is not shown")
+    } catch let error as NSError {
+      XCTAssertFalse(error.isProxy())
+      XCTAssertTrue(error is GREYError)
+      XCTAssertEqual(error.domain, kGREYKeyboardDismissalErrorDomain)
+      XCTAssertEqual(error.code, GREYKeyboardDismissalErrorCode.failedErrorCode.rawValue)
+      XCTAssertTrue(error.localizedDescription.contains("Failed to dismiss keyboard:"))
+    }
+  }
+
+  func testIsKeyboardShownAsync() async throws {
+    try await openTestView(named: "Typing Views")
+    let shownBeforeTap = try await EarlGrey.isKeyboardShown()
+    XCTAssertFalse(shownBeforeTap)
+
+    try await EarlGrey.selectElement(with: grey_accessibilityID("TypingTextField"))
+      .perform(grey_tap())
+    let shownAfterTap = try await EarlGrey.isKeyboardShown()
+    XCTAssertTrue(shownAfterTap)
+
+    try await EarlGrey.dismissKeyboard()
+    let shownAfterDismiss = try await EarlGrey.isKeyboardShown()
+    XCTAssertFalse(shownAfterDismiss)
+  }
+
+  func testIsKeyboardShownAsyncTimeout() async throws {
+    try await openTestView(named: "Network Test")
+    GREYConfiguration.shared.setValue(
+      NSNumber(value: GREYAppState.pendingNetworkRequest.rawValue),
+      forConfigKey: GREYConfigKey.ignoreAppStates)
+    try await EarlGrey.selectElement(with: grey_text("Infinite Request")).perform(grey_tap())
+    GREYConfiguration.shared.setValue(0, forConfigKey: GREYConfigKey.ignoreAppStates)
+    GREYConfiguration.shared.setValue(0.1, forConfigKey: GREYConfigKey.interactionTimeoutDuration)
+    do {
+      _ = try await EarlGrey.isKeyboardShown()
+      XCTFail("Expected isKeyboardShown() to throw on timeout")
+    } catch let error as NSError {
+      XCTAssertFalse(error.isProxy())
+      XCTAssertTrue(error is GREYError)
+      XCTAssertEqual(error.domain, kGREYInteractionErrorDomain)
+      XCTAssertEqual(error.code, GREYInteractionErrorCode.greyInteractionTimeoutErrorCode.rawValue)
+    }
   }
 
   func testFulfillExpectationInCallback() throws {

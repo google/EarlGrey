@@ -21,6 +21,7 @@
 #import "GREYMatchers.h"
 #import "GREYConfigKey.h"
 #import "GREYTestApplicationDistantObject+Private.h"
+#import "GREYError+Private.h"
 #import "GREYError.h"
 #import "GREYAppleInternals.h"
 #import "GREYSystemAlertHandler.h"
@@ -191,17 +192,21 @@ static BOOL ExecuteSyncBlockInBackgroundQueue(BOOL (^block)(void)) {
   }
 }
 
+static GREYError *CreateKeyboardDismissalError(GREYError *dismissalError) {
+  NSString *errorDescription =
+      [NSString stringWithFormat:@"Failed to dismiss keyboard: %@",
+                                 dismissalError.userInfo[kErrorFailureReasonKey]];
+  return GREYErrorMake(kGREYKeyboardDismissalErrorDomain, GREYKeyboardDismissalFailedErrorCode,
+                       errorDescription);
+}
+
 - (BOOL)dismissKeyboardWithError:(NSError **)error {
   __block GREYError *dismissalError = nil;
   BOOL success = ExecuteSyncBlockInBackgroundQueue(^{
     return [GREYKeyboard dismissKeyboardWithoutReturnKeyWithError:&dismissalError];
   });
   if (!success) {
-    NSString *errorDescription =
-        [NSString stringWithFormat:@"Failed to dismiss keyboard: %@",
-                                   dismissalError.userInfo[kErrorFailureReasonKey]];
-    dismissalError = GREYErrorMake(kGREYKeyboardDismissalErrorDomain,
-                                   GREYKeyboardDismissalFailedErrorCode, errorDescription);
+    dismissalError = CreateKeyboardDismissalError(dismissalError);
     if (error) {
       *error = dismissalError;
     } else {
@@ -209,6 +214,24 @@ static BOOL ExecuteSyncBlockInBackgroundQueue(BOOL (^block)(void)) {
     }
   }
   return success;
+}
+
+- (void)dismissKeyboardWithCompletionHandler:(void (^)(NSError *error))completionHandler {
+  __block BOOL success = NO;
+  __block GREYError *localError = nil;
+  GREYExecuteAsyncBlockInBackgroundQueue(
+      ^{
+        GREYError *dismissalError = nil;
+        success = [GREYKeyboard dismissKeyboardWithoutReturnKeyWithError:&dismissalError];
+        if (!success) {
+          localError = CreateKeyboardDismissalError(dismissalError);
+        }
+      },
+      ^{
+        if (completionHandler) {
+          completionHandler(success ? nil : localError);
+        }
+      });
 }
 
 #if TARGET_OS_IOS
@@ -514,6 +537,30 @@ static BOOL DispatchInApp(NSString *URL, XCUIApplication *application, NSError *
   return success;
 }
 
+- (void)shakeDeviceWithCompletionHandler:(void (^)(NSError *error))completionHandler {
+  __block BOOL success = NO;
+  __block GREYError *localError = nil;
+  GREYExecuteAsyncBlockInBackgroundQueue(
+      ^{
+        double timeoutInSeconds = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration);
+        GREYError *shakeDeviceError = nil;
+        void (^shakeBlock)(void) = ^{
+          [GREY_REMOTE_CLASS_IN_APP(GREYSyntheticEvents) shakeDevice];
+        };
+        success = [[GREYUIThreadExecutor sharedInstance] executeSyncWithTimeout:timeoutInSeconds
+                                                                          block:shakeBlock
+                                                                          error:&shakeDeviceError];
+        if (!success && shakeDeviceError) {
+          localError = [[GREYError alloc] initWithError:shakeDeviceError];
+        }
+      },
+      ^{
+        if (completionHandler) {
+          completionHandler(success ? nil : localError);
+        }
+      });
+}
+
 - (void)handleException:(GREYFrameworkException *)exception details:(NSString *)details {
   id<GREYFailureHandler> failureHandler = GREYGetCurrentFailureHandler();
   [failureHandler handleException:exception details:details];
@@ -533,6 +580,25 @@ static BOOL DispatchInApp(NSString *URL, XCUIApplication *application, NSError *
     }
   }
   return keyboardShown;
+}
+
+- (void)isKeyboardShownWithCompletionHandler:(void (^)(BOOL isShown,
+                                                       NSError *error))completionHandler {
+  __block BOOL keyboardShown = NO;
+  __block GREYError *localError = nil;
+  GREYExecuteAsyncBlockInBackgroundQueue(
+      ^{
+        GREYError *keyboardShownError = nil;
+        keyboardShown = [GREYKeyboard keyboardShownWithError:&keyboardShownError];
+        if (keyboardShownError) {
+          localError = [[GREYError alloc] initWithError:keyboardShownError];
+        }
+      },
+      ^{
+        if (completionHandler) {
+          completionHandler(keyboardShown, localError);
+        }
+      });
 }
 
 - (void)setHostApplicationCrashHandler:(nullable GREYHostApplicationCrashHandler)handler {

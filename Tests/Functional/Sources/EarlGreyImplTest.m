@@ -17,6 +17,7 @@
 #import <XCTest/XCTest.h>
 
 #import "EarlGrey.h"
+#import "GREYHostApplicationDistantObject+AnimationsTest.h"
 #import "BaseIntegrationTest.h"
 
 @interface EarlGreyImplTest : BaseIntegrationTest
@@ -89,6 +90,116 @@
   XCTAssertFalse([EarlGrey dismissKeyboardWithError:&error]);
   XCTAssertEqualObjects(error.domain, kGREYKeyboardDismissalErrorDomain);
   XCTAssertEqual(error.code, GREYKeyboardDismissalFailedErrorCode);
+}
+
+- (void)testDismissingKeyboardWithCompletionHandler {
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"TypingTextField")]
+      performAction:GREYTap()];
+  [[EarlGrey selectElementWithMatcher:GREYAccessibilityLabel(@"E")]
+      assertWithMatcher:GREYSufficientlyVisible()];
+
+  XCTestExpectation *expectation = [self expectationWithDescription:@"Keyboard dismissed"];
+  [EarlGrey dismissKeyboardWithCompletionHandler:^(NSError *error) {
+    XCTAssertTrue([NSThread isMainThread]);
+    XCTAssertNil(error);
+    [expectation fulfill];
+  }];
+  NSTimeInterval timeout = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration) + 5.0;
+  [self waitForExpectationsWithTimeout:timeout handler:nil];
+
+  [[EarlGrey selectElementWithMatcher:GREYAccessibilityLabel(@"E")]
+      assertWithMatcher:GREYNotVisible()];
+  GREYAssertFalse([EarlGrey isKeyboardShownWithError:nil],
+                  @"Keyboard should not be shown after dismissal.");
+}
+
+/**
+ * Tests that dismissKeyboardWithCompletionHandler: reports an error when the keyboard is not shown.
+ */
+- (void)testDismissingKeyboardWithCompletionHandlerError {
+  XCTestExpectation *expectation = [self expectationWithDescription:@"Keyboard dismissal failed"];
+  [EarlGrey dismissKeyboardWithCompletionHandler:^(NSError *error) {
+    XCTAssertTrue([NSThread isMainThread]);
+    XCTAssertNotNil(error);
+    XCTAssertFalse([error isProxy]);
+    XCTAssertTrue([error isKindOfClass:[GREYError class]]);
+    XCTAssertEqualObjects(error.domain, kGREYKeyboardDismissalErrorDomain);
+    XCTAssertEqual(error.code, GREYKeyboardDismissalFailedErrorCode);
+    XCTAssertTrue([error.description containsString:@"Failed to dismiss keyboard:"]);
+    [expectation fulfill];
+  }];
+  NSTimeInterval timeout = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration) + 5.0;
+  [self waitForExpectationsWithTimeout:timeout handler:nil];
+}
+
+- (void)testIsKeyboardShownWithCompletionHandler {
+  NSTimeInterval timeout = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration) + 5.0;
+  XCTestExpectation *beforeExpectation =
+      [self expectationWithDescription:@"Checked keyboard before tap"];
+  [EarlGrey isKeyboardShownWithCompletionHandler:^(BOOL isShown, NSError *error) {
+    XCTAssertTrue([NSThread isMainThread]);
+    XCTAssertFalse(isShown);
+    XCTAssertNil(error);
+    [beforeExpectation fulfill];
+  }];
+  [self waitForExpectationsWithTimeout:timeout handler:nil];
+
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"TypingTextField")]
+      performAction:GREYTap()];
+
+  XCTestExpectation *afterExpectation =
+      [self expectationWithDescription:@"Checked keyboard after tap"];
+  [EarlGrey isKeyboardShownWithCompletionHandler:^(BOOL isShown, NSError *error) {
+    XCTAssertTrue([NSThread isMainThread]);
+    XCTAssertTrue(isShown);
+    XCTAssertNil(error);
+    [afterExpectation fulfill];
+  }];
+  [self waitForExpectationsWithTimeout:timeout handler:nil];
+}
+
+- (void)testCompletionHandlerAPIsWithNilHandler {
+  [EarlGrey isKeyboardShownWithCompletionHandler:nil];
+  [EarlGrey dismissKeyboardWithCompletionHandler:nil];
+  GREYAssertFalse([EarlGrey isKeyboardShownWithError:nil],
+                  @"Keyboard should not be shown initially.");
+
+  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(@"TypingTextField")]
+      performAction:GREYTap()];
+  [EarlGrey isKeyboardShownWithCompletionHandler:nil];
+  GREYAssertTrue([EarlGrey isKeyboardShownWithError:nil],
+                 @"Keyboard should be shown after tapping text field.");
+
+  [EarlGrey dismissKeyboardWithCompletionHandler:nil];
+  GREYAssertFalse([EarlGrey isKeyboardShownWithError:nil],
+                  @"Keyboard should not be shown after dismissal.");
+}
+
+/**
+ * Tests that isKeyboardShownWithCompletionHandler: returns a materialized local GREYError on
+ * timeout.
+ */
+- (void)testIsKeyboardShownWithCompletionHandlerTimeout {
+  UIWindow *mainWindow =
+      [[[GREY_REMOTE_CLASS_IN_APP(UIApplication) sharedApplication] windows] firstObject];
+  UIView *animatingView = [[GREYHostApplicationDistantObject sharedInstance]
+      viewWithAnimatingSublayerAddedToView:mainWindow
+                                forKeyPath:@"isKeyboardShownTimeout"];
+  GREYExecuteBlockWithConfigurationOverride(kGREYConfigKeyInteractionTimeoutDuration, @(0.1), ^{
+    XCTestExpectation *expectation = [self expectationWithDescription:@"Keyboard check timed out"];
+    [EarlGrey isKeyboardShownWithCompletionHandler:^(BOOL isShown, NSError *error) {
+      XCTAssertTrue([NSThread isMainThread]);
+      XCTAssertFalse(isShown);
+      XCTAssertNotNil(error);
+      XCTAssertFalse([error isProxy]);
+      XCTAssertTrue([error isKindOfClass:[GREYError class]]);
+      XCTAssertEqualObjects(error.domain, kGREYInteractionErrorDomain);
+      XCTAssertEqual(error.code, kGREYInteractionTimeoutErrorCode);
+      [expectation fulfill];
+    }];
+    [self waitForExpectationsWithTimeout:10 handler:nil];
+  });
+  [animatingView removeFromSuperview];
 }
 
 /**

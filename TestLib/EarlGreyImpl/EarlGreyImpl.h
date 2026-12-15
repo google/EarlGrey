@@ -152,6 +152,17 @@ typedef void (^GREYHostApplicationCrashHandler)(void);
  */
 - (BOOL)dismissKeyboardWithError:(NSError **)error;
 
+/**
+ * Asynchronously dismisses the keyboard programmatically by calling resignFirstResponder on the
+ * application under test, invoking @c completionHandler on the main thread when complete. Skips
+ * @c GREYFailureHandler and passes any failure to @c completionHandler.
+ *
+ * @param completionHandler Called on the main thread with @c nil on success, or an @c NSError on
+ *                          failure.
+ */
+- (void)dismissKeyboardWithCompletionHandler:
+    (void (^_Nullable)(NSError *_Nullable error))completionHandler;
+
 #if defined(__IPHONE_11_0)
 /**
  * Open a deeplink URL from Safari and simulate the user action to accept opening the app.
@@ -200,12 +211,33 @@ typedef void (^GREYHostApplicationCrashHandler)(void);
 - (BOOL)shakeDeviceWithError:(NSError **)error;
 
 /**
+ * Asynchronously shakes the device, invoking @c completionHandler on the main thread when complete.
+ * Skips @c GREYFailureHandler and passes any failure to @c completionHandler.
+ *
+ * @param completionHandler Called on the main thread with @c nil on success, or an @c NSError on
+ *                          failure.
+ */
+- (void)shakeDeviceWithCompletionHandler:
+    (void (^_Nullable)(NSError *_Nullable error))completionHandler;
+
+/**
  * Returns a @c BOOL that tells if the Keyboard is shown. This is not synchronous and should be
  * wrapped in a GREYAssert...() call.
  *
  * @param[out] error Error that will be populated if the app does not idle in time.
  */
 - (BOOL)isKeyboardShownWithError:(NSError **)error __attribute__((swift_error(nonnull_error)));
+
+/**
+ * Asynchronously checks whether the keyboard is shown, invoking @c completionHandler on the main
+ * thread when complete. Skips @c GREYFailureHandler and passes any failure to
+ * @c completionHandler.
+ *
+ * @param completionHandler Called on the main thread with @c isShown and @c nil on success, or
+ *                          @c NO and an @c NSError if the app does not idle in time.
+ */
+- (void)isKeyboardShownWithCompletionHandler:
+    (void (^_Nullable)(BOOL isShown, NSError *_Nullable error))completionHandler;
 
 /**
  * Sets the handler block which will be called when EarlGrey detects that the app-under-test has
