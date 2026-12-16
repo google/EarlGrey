@@ -19,6 +19,7 @@
 #import "GREYSyntheticEvents.h"
 #import "GREYKeyboard.h"
 #import "GREYMatchers.h"
+#import "GREYFatalAsserts.h"
 #import "GREYConfigKey.h"
 #import "GREYTestApplicationDistantObject+Private.h"
 #import "GREYError+Private.h"
@@ -353,33 +354,46 @@ static BOOL RouteURLInApp(NSURL *targetURL, double timeoutInSeconds) {
   return conditionSuccess && handled;
 }
 
-static BOOL DispatchInApp(NSString *URL, XCUIApplication *application, NSError **error) {
-  // 1. Validate the deep link URL.
-  NSURL *targetURL = [NSURL URLWithString:URL];
+/** Validates @c URL and brings @c application to the foreground before in-app routing. */
+static NSURL *PrepareInAppDispatch(NSString *URL, XCUIApplication *application,
+                                   double *timeoutInSeconds, NSError **error) {
+  // Validate the deep link URL. Guard against Objective-C callers passing nil despite nonnull,
+  // since +[NSURL URLWithString:nil] throws NSInvalidArgumentException.
+  NSURL *targetURL = URL ? [NSURL URLWithString:URL] : nil;
   if (!targetURL) {
     if (error) {
       *error = GREYErrorMake(kGREYDeeplinkErrorDomain, GREYDeeplinkActionFailedError,
                              @"Deeplink open action failed since URL is invalid.");
     }
-    return NO;
+    return nil;
   }
 
-  double timeoutInSeconds = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration);
+  double timeout = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration);
 
-  // 2. Ensure target application is in foreground before dispatching URL payload.
+  // Ensure target application is in foreground before dispatching URL payload.
   [application activate];
-  BOOL running = [application waitForState:XCUIApplicationStateRunningForeground
-                                   timeout:timeoutInSeconds];
+  BOOL running = [application waitForState:XCUIApplicationStateRunningForeground timeout:timeout];
   if (!running) {
     if (error) {
       *error = GREYErrorMake(kGREYDeeplinkErrorDomain, GREYDeeplinkActionFailedError,
                              @"Deeplink open action failed because target application failed to "
                              @"enter foreground.");
     }
+    return nil;
+  }
+
+  *timeoutInSeconds = timeout;
+  return targetURL;
+}
+
+static BOOL DispatchInApp(NSString *URL, XCUIApplication *application, NSError **error) {
+  double timeoutInSeconds = 0.0;
+  NSURL *targetURL = PrepareInAppDispatch(URL, application, &timeoutInSeconds, error);
+  if (!targetURL) {
     return NO;
   }
 
-  // 3. Deliver URL payload in-app on a remote executor background queue to prevent eDO deadlocks.
+  // Deliver URL payload in-app on a remote executor background queue to prevent eDO deadlocks.
   __block BOOL handled = NO;
   GREYExecuteSyncBlockInBackgroundQueue(^{
     handled = RouteURLInApp(targetURL, timeoutInSeconds);
@@ -393,19 +407,63 @@ static BOOL DispatchInApp(NSString *URL, XCUIApplication *application, NSError *
     return NO;
   }
 
-  // 4. Synchronize with the app's main run loop to ensure any view transitions or modals settle.
+  // Synchronize with the app's main run loop to ensure any view transitions or modals settle.
   GREYWaitForAppToIdle(@"Wait for application to idle after in-app deep link dispatch.");
   return YES;
+}
+
+static void DispatchInAppAsync(NSString *URL, XCUIApplication *application,
+                               void (^completionHandler)(NSError *error)) {
+  double timeoutInSeconds = 0.0;
+  NSError *prepareError = nil;
+  NSURL *targetURL = nil;
+  @try {
+    targetURL = PrepareInAppDispatch(URL, application, &timeoutInSeconds, &prepareError);
+  } @catch (NSException *exception) {
+    prepareError = ErrorFromException(exception);
+  }
+  if (!targetURL) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+      completionHandler(prepareError);
+    });
+    return;
+  }
+
+  __block BOOL handled = NO;
+  __block GREYError *routeExceptionError = nil;
+  GREYExecuteAsyncBlockInBackgroundQueue(
+      ^{
+        @try {
+          handled = RouteURLInApp(targetURL, timeoutInSeconds);
+        } @catch (NSException *exception) {
+          routeExceptionError = ErrorFromException(exception);
+        }
+      },
+      ^{
+        if (routeExceptionError) {
+          completionHandler(routeExceptionError);
+          return;
+        }
+        if (!handled) {
+          completionHandler(
+              GREYErrorMake(kGREYDeeplinkErrorDomain, GREYDeeplinkActionFailedError,
+                            @"Deeplink open action failed in application URL routing."));
+          return;
+        }
+        GREYWaitForAppToIdleWithCompletionHandler(completionHandler);
+      });
 }
 #endif  // TARGET_OS_IOS
 
 #if defined(__IPHONE_11_0)
-- (BOOL)openDeepLinkURL:(NSString *)URL
-        withApplication:(XCUIApplication *)application
-                  error:(NSError **)error {
 #if TARGET_OS_IOS
-  // Attempt Safari UI automation first with bounded stage timeouts; fall back to in-app eDO
-  // dispatch if Safari fails to launch, address bar cannot be focused, or system dialog is delayed.
+static BOOL OpenDeepLinkViaSafari(NSString *URL, XCUIApplication *application) {
+  // Guard against Objective-C callers passing nil despite nonnull before launching Safari.
+  if (!URL) {
+    return NO;
+  }
+  // Attempt Safari UI automation first with bounded stage timeouts; caller falls back to in-app
+  // eDO dispatch if Safari fails to launch, address bar cannot be focused, or dialog is delayed.
   XCUIApplication *safariApp =
       [[XCUIApplication alloc] initWithBundleIdentifier:@"com.apple.mobilesafari"];
   [safariApp activate];
@@ -413,7 +471,7 @@ static BOOL DispatchInApp(NSString *URL, XCUIApplication *application, NSError *
                                        timeout:kSafariLaunchTimeout];
   if (!safariRunning) {
     [safariApp terminate];
-    return DispatchInApp(URL, application, error);
+    return NO;
   }
 
   // Safari's address bar representation in the accessibility hierarchy varies across iOS
@@ -459,7 +517,7 @@ static BOOL DispatchInApp(NSString *URL, XCUIApplication *application, NSError *
 
   if (!addressElement) {
     [safariApp terminate];
-    return DispatchInApp(URL, application, error);
+    return NO;
   }
 
   [addressElement tap];
@@ -512,7 +570,7 @@ static BOOL DispatchInApp(NSString *URL, XCUIApplication *application, NSError *
 
   if (!hasFocus) {
     [safariApp terminate];
-    return DispatchInApp(URL, application, error);
+    return NO;
   }
 
   [inputField typeText:URL];
@@ -523,17 +581,62 @@ static BOOL DispatchInApp(NSString *URL, XCUIApplication *application, NSError *
     [openButton tap];
     if ([application waitForState:XCUIApplicationStateRunningForeground
                           timeout:kSafariOpenDialogTimeout]) {
-      GREYWaitForAppToIdle(@"Wait for application to idle after Safari deep link transition.");
       return YES;
     }
   }
 
   // If Safari Open prompt didn't appear within timeout or target application failed to enter
-  // foreground, fallback to in-app dispatch.
+  // foreground, terminate Safari and return NO so the caller falls back to in-app dispatch.
   [safariApp terminate];
+  return NO;
+}
+#endif  // TARGET_OS_IOS
+
+- (BOOL)openDeepLinkURL:(NSString *)URL
+        withApplication:(XCUIApplication *)application
+                  error:(NSError **)error {
+#if TARGET_OS_IOS
+  if (OpenDeepLinkViaSafari(URL, application)) {
+    GREYWaitForAppToIdle(@"Wait for application to idle after Safari deep link transition.");
+    return YES;
+  }
   return DispatchInApp(URL, application, error);
 #endif  // TARGET_OS_IOS
   return NO;
+}
+
+- (void)openDeepLinkURL:(NSString *)URL
+        withApplication:(XCUIApplication *)application
+      completionHandler:(void (^)(NSError *error))completionHandler {
+#if TARGET_OS_IOS
+  GREYFatalAssertMainThread();
+  BOOL openedViaSafari = NO;
+  NSException *safariException = nil;
+  @try {
+    openedViaSafari = OpenDeepLinkViaSafari(URL, application);
+  } @catch (NSException *exception) {
+    safariException = exception;
+  }
+  if (safariException) {
+    GREYError *error = ErrorFromException(safariException);
+    dispatch_async(dispatch_get_main_queue(), ^{
+      completionHandler(error);
+    });
+    return;
+  }
+  if (openedViaSafari) {
+    GREYWaitForAppToIdleWithCompletionHandler(completionHandler);
+    return;
+  }
+  DispatchInAppAsync(URL, application, completionHandler);
+#else
+  GREYError *unsupportedError =
+      GREYErrorMake(kGREYDeeplinkErrorDomain, GREYDeeplinkActionFailedError,
+                    @"Deeplink open action is only supported on iOS.");
+  dispatch_async(dispatch_get_main_queue(), ^{
+    completionHandler(unsupportedError);
+  });
+#endif  // TARGET_OS_IOS
 }
 #endif  // defined(__IPHONE_11_0)
 
