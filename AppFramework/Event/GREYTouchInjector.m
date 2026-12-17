@@ -98,6 +98,12 @@ static NSTimeInterval AdjustedDeliveryTimeDelta(GREYTouchInfo *touchInfo) {
   // List of objects that aid in creation of UITouches.
   // Note, access to this needs to be dispatched to @c _enqueuedTouchQueue.
   NSMutableArray<GREYTouchInfo *> *_enqueuedTouchInfoList;
+#if defined(__IPHONE_18_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_18_0
+  // Tracks touches whose responder was assigned via the UIView-to-SwiftUI fallback on touch start.
+  // Setting a non-UIView responder clears touch.view on iOS 18+, so follow-up phases skip setView:
+  // to avoid overwriting the initial responder.
+  NSHashTable<UITouch *> *_viewFallbackTouches;
+#endif
 }
 
 - (instancetype)initWithWindow:(UIWindow *)window {
@@ -110,6 +116,11 @@ static NSTimeInterval AdjustedDeliveryTimeDelta(GREYTouchInfo *touchInfo) {
     _enqueuedTouchQueue =
         dispatch_queue_create("com.google.earlgrey.TouchQueue", DISPATCH_QUEUE_SERIAL);
     _enqueuedTouchInfoList = [[NSMutableArray alloc] init];
+#if defined(__IPHONE_18_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_18_0
+    _viewFallbackTouches =
+        [NSHashTable hashTableWithOptions:NSPointerFunctionsWeakMemory |
+                                          NSPointerFunctionsObjectPointerPersonality];
+#endif
   }
   return self;
 }
@@ -241,6 +252,10 @@ static NSTimeInterval AdjustedDeliveryTimeDelta(GREYTouchInfo *touchInfo) {
 
 #pragma mark - Private Injecting touches API's
 
+#if defined(__IPHONE_18_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_18_0
+static NSString *const kSwiftUIAccessibilityNodeClassName = @"SwiftUI.AccessibilityNode";
+#endif
+
 /**
  * Returns the SwiftUI specific @c UIResponder for @c element.
  *
@@ -256,8 +271,7 @@ static NSTimeInterval AdjustedDeliveryTimeDelta(GREYTouchInfo *touchInfo) {
 + (id)grey_gestureContainerWithElement:(id _Nullable)element atLocation:(CGPoint)location {
   id responder;
 #if defined(__IPHONE_18_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_18_0
-  static NSString *const kSwiftUIAccessiblityNodeClassName = @"SwiftUI.AccessibilityNode";
-  if (![element isKindOfClass:NSClassFromString(kSwiftUIAccessiblityNodeClassName)]) {
+  if (![element isKindOfClass:NSClassFromString(kSwiftUIAccessibilityNodeClassName)]) {
     return responder;
   }
   if (![element respondsToSelector:@selector(accessibilityContainer)]) {
@@ -291,6 +305,67 @@ static NSTimeInterval AdjustedDeliveryTimeDelta(GREYTouchInfo *touchInfo) {
       }
     }
     container = [container accessibilityContainer];
+  }
+#endif
+  return responder;
+}
+
+/**
+ * Returns the SwiftUI gesture container @c UIResponder for @c view at @c location in window
+ * coordinates.
+ *
+ * When a test targets a UIKit wrapper view (such as a @c UICollectionViewCell) embedding a SwiftUI
+ * hosting view, @c touchInfo.element is a @c UIView rather than a @c SwiftUI.AccessibilityNode.
+ * Walking up from the hit-tested @c touch.view locates the enclosing SwiftUI hosting view so its
+ * private @c _hitTestWithContext: can supply the SwiftUI gesture responder without hijacking UIKit
+ * controls, text views, list rows, or views with their own UIKit gesture recognizers.
+ *
+ * @param view     The hit-tested @c UIView for the touch.
+ * @param location The touch location in window coordinates.
+ *
+ * @return The SwiftUI gesture container @c UIResponder if found, or @c nil otherwise.
+ */
++ (id)grey_gestureContainerForView:(UIView *_Nullable)view atLocation:(CGPoint)location {
+  id responder = nil;
+#if defined(__IPHONE_18_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_18_0
+  if (!view) {
+    return nil;
+  }
+  Class hitTestContextClass = NSClassFromString(@"_UIHitTestContext");
+  SEL contextSelector = NSSelectorFromString(@"contextWithPoint:radius:");
+  SEL hitTestSelector = NSSelectorFromString(@"_hitTestWithContext:");
+  if (![hitTestContextClass respondsToSelector:contextSelector]) {
+    return nil;
+  }
+
+  UIView *currentView = view;
+  while (currentView) {
+    NSString *className = NSStringFromClass([currentView class]);
+    // Check SwiftUI hosting views before gestureRecognizers because hosting views carry their own
+    // gesture recognizers on iOS 26+.
+    if ([className containsString:@"_UIHostingView"] ||
+        [className containsString:@"UIHostingContentView"]) {
+      if ([currentView respondsToSelector:hitTestSelector]) {
+        id context = [(id)hitTestContextClass contextWithPoint:location radius:1.0];
+        if (context) {
+          id candidate = [(id<_PrivateUIResponder>)currentView _hitTestWithContext:context];
+          // Only override touch responder for non-UIView SwiftUI gesture containers; UIKit views
+          // already handle responder routing natively via touch.view.
+          if (candidate && ![candidate isKindOfClass:[UIView class]]) {
+            responder = candidate;
+          }
+        }
+      }
+      break;
+    }
+    if ([currentView isKindOfClass:[UIControl class]] ||
+        [currentView isKindOfClass:[UITextView class]] ||
+        [currentView isKindOfClass:[UICollectionView class]] ||
+        [currentView isKindOfClass:[UITableView class]] ||
+        currentView.gestureRecognizers.count > 0) {
+      break;
+    }
+    currentView = currentView.superview;
   }
 #endif
   return responder;
@@ -338,7 +413,11 @@ static NSTimeInterval AdjustedDeliveryTimeDelta(GREYTouchInfo *touchInfo) {
       [ongoingTouches addObject:touch];
     } else {
       touch = ongoingTouches[i];
-      if (!touch.view) {
+      BOOL hasViewFallbackResponder = NO;
+#if defined(__IPHONE_18_0) && __IPHONE_OS_VERSION_MAX_ALLOWED >= __IPHONE_18_0
+      hasViewFallbackResponder = [_viewFallbackTouches containsObject:touch];
+#endif
+      if (!touch.view && !hasViewFallbackResponder) {
         [touch setView:[_window hitTest:touchPoint withEvent:event]];
       }
     }
@@ -347,6 +426,14 @@ static NSTimeInterval AdjustedDeliveryTimeDelta(GREYTouchInfo *touchInfo) {
     if (touchInfo.element) {
       id responder = [[self class] grey_gestureContainerWithElement:touchInfo.element
                                                          atLocation:touchPoint];
+      if (!responder && shouldCreateTouchObjects && touch.view &&
+          ![touchInfo.element
+              isKindOfClass:NSClassFromString(kSwiftUIAccessibilityNodeClassName)]) {
+        responder = [[self class] grey_gestureContainerForView:touch.view atLocation:touchPoint];
+        if (responder) {
+          [_viewFallbackTouches addObject:touch];
+        }
+      }
       if (responder) {
         [touch _setResponder:responder];
       }
