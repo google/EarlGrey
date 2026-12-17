@@ -790,12 +790,16 @@ static id<GREYAction> ActionForTypeTextAtUITextPosition(NSString *text, UITextPo
           }
           // Wait for keyboard to show up and any other UI changes to take effect.
           if (![GREYKeyboard waitForKeyboardToAppear]) {
+            __block NSString *elementDescription = nil;
+            grey_dispatch_sync_on_main_thread(^{
+              elementDescription = [element description];
+            });
             NSString *description = [NSString
                 stringWithFormat:
                     @"Keyboard did not appear."
                     @"\nAre you sure that tapping on this element will bring up the keyboard?"
                     @"\nElement: \n%@",
-                    element];
+                    elementDescription];
             I_GREYPopulateError(errorOrNil, kGREYInteractionErrorDomain,
                                 kGREYInteractionActionFailedErrorCode, description);
             return NO;
