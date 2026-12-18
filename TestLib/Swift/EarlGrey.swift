@@ -247,6 +247,29 @@ public struct EarlGrey {
       .rotateDevice(to: orientation)
   }
 
+  /// Rotates the interface to `orientation`. Pre- and post-device-orientation idle waits are
+  /// asynchronous, while the `XCUIDevice` orientation update, scene geometry polling, and
+  /// post-rotation idle wait still spin the main run loop synchronously. Errors are thrown instead
+  /// of invoking `GREYFailureHandler`.
+  @available(iOS 13, *)
+  @MainActor
+  public static func rotateInterface(
+    to orientation: UIInterfaceOrientation,
+    file: StaticString = #file,
+    line: UInt = #line
+  ) async throws {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line)
+        .rotateInterface(to: orientation) { error in
+          if let error = error {
+            continuation.resume(throwing: error)
+          } else {
+            continuation.resume()
+          }
+        }
+    }
+  }
+
   public static func shakeDevice(
     file: StaticString = #file,
     line: UInt = #line

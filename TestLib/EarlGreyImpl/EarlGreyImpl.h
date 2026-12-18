@@ -320,6 +320,21 @@ typedef void (^GREYHostApplicationCrashHandler)(void);
                                error:(NSError **)error;
 
 /**
+ * Rotates the interface to @c interfaceOrientation and invokes @c completionHandler on the main
+ * thread when complete. Pre- and post-device-orientation idle waits run asynchronously, while the
+ * @c XCUIDevice orientation update, scene geometry polling, and post-rotation idle wait run on the
+ * main run loop and spin it synchronously while executing. Skips @c GREYFailureHandler and passes
+ * any failure to @c completionHandler.
+ *
+ * @param interfaceOrientation The desired orientation of the interface.
+ * @param completionHandler    Called on the main thread with @c nil on success, or an @c NSError
+ *                             on failure.
+ */
+- (void)rotateInterfaceToOrientation:(UIInterfaceOrientation)interfaceOrientation
+                   completionHandler:(void (^)(NSError *_Nullable error))completionHandler
+    NS_SWIFT_DISABLE_ASYNC;
+
+/**
  * Same as @c -[rotateInterfaceToOrientation:error:]` but deprecated. Device orientation face up and
  * face down are treated similarly to unknown.
  */

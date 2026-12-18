@@ -37,6 +37,7 @@ class Application: NSObject {
 }
 
 class SwiftTests: XCTestCase {
+  private var shouldRestorePortrait = false
 
   override func setUp() {
     super.setUp()
@@ -47,6 +48,10 @@ class SwiftTests: XCTestCase {
   }
 
   override func tearDown() {
+    if shouldRestorePortrait {
+      shouldRestorePortrait = false
+      try? EarlGrey.rotateDevice(to: .portrait)
+    }
     GREYConfiguration.shared.reset()
     host.resetNavigationStack()
     super.tearDown()
@@ -61,6 +66,27 @@ class SwiftTests: XCTestCase {
   func testRotation() {
     XCTAssertNoThrow(try EarlGrey.rotateDevice(to: .landscapeLeft))
     XCTAssertNoThrow(try EarlGrey.rotateDevice(to: .portrait))
+  }
+
+  func testRotationAsync() async throws {
+    shouldRestorePortrait = true
+    try await EarlGrey.rotateInterface(to: .landscapeLeft)
+    XCTAssertEqual(GREYRemoteClassInApp(UIDevice.self).current.orientation, .landscapeRight)
+    try await EarlGrey.rotateInterface(to: .portrait)
+    XCTAssertEqual(GREYRemoteClassInApp(UIDevice.self).current.orientation, .portrait)
+  }
+
+  func testRotationAsyncError() async throws {
+    do {
+      try await EarlGrey.rotateInterface(to: .unknown)
+      XCTFail("Expected rotateInterface(to:) to throw for unknown orientation")
+    } catch let error as NSError {
+      XCTAssertFalse(error.isProxy())
+      XCTAssertTrue(error is GREYError)
+      XCTAssertEqual(error.domain, kGREYSyntheticEventInjectionErrorDomain)
+      XCTAssertEqual(
+        error.code, GREYSyntheticEventInjectionErrorCode.orientationChangeFailedErrorCode.rawValue)
+    }
   }
 
   func testTyping() {

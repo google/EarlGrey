@@ -39,6 +39,21 @@
 
 #if TARGET_OS_IOS
 
+static GREYError *ErrorFromException(NSException *exception) {
+  NSString *reason = exception.reason
+                         ? [NSString stringWithFormat:@"%@: %@", exception.name, exception.reason]
+                         : (exception.name ?: @"Unknown exception");
+  return GREYErrorMake(kGREYGenericErrorDomain, kGREYGenericErrorCode, reason);
+}
+
+static GREYError *GREYErrorFromError(NSError *error) {
+  if ([error isKindOfClass:[GREYError class]]) {
+    return (GREYError *)error;
+  }
+  return GREYErrorMake(error.domain ?: kGREYGenericErrorDomain, error.code,
+                       error.localizedDescription ?: @"Unknown wait error.");
+}
+
 /** Bounded timeouts for Safari automation stages to prevent cumulative stalls before fallback. */
 static const CFTimeInterval kSafariLaunchTimeout = 3.0;
 static const CFTimeInterval kSafariAddressBarTimeout = 2.0;
@@ -1132,6 +1147,175 @@ static GREYError *CreateRotationError(UIInterfaceOrientation interfaceOrientatio
   UIInterfaceOrientation interfaceOrientation =
       [GREYConstants interfaceOrientationForDeviceOrientation:deviceOrientation];
   return [self rotateInterfaceToOrientation:interfaceOrientation error:error];
+}
+
+// Schedules work on the main run loop outside dispatch_get_main_queue() so nested eDO callbacks
+// (e.g. UIDeviceOrientationDidChangeNotification) and run-loop waits inside
+// RotateApplicationToOrientation do not deadlock the serial main dispatch queue. Note that
+// RotateApplicationToOrientation still executes synchronous GREYCondition /
+// GREYWaitForAppToIdleWithTimeoutAndError waits inside the run-loop callout, spinning
+// CFRunLoopRun() synchronously on the main thread during those stages.
+static void PerformOnMainRunLoop(dispatch_block_t block) {
+  CFRunLoopRef mainRunLoop = CFRunLoopGetMain();
+  CFRunLoopPerformBlock(mainRunLoop, kCFRunLoopCommonModes, block);
+  CFRunLoopWakeUp(mainRunLoop);
+}
+
+- (void)rotateInterfaceToOrientation:(UIInterfaceOrientation)interfaceOrientation
+                   completionHandler:(void (^)(NSError *error))completionHandler {
+  UIDeviceOrientation deviceOrientation =
+      [GREYConstants deviceOrientationForInterfaceOrientation:interfaceOrientation];
+
+  if (interfaceOrientation == UIInterfaceOrientationUnknown) {
+    GREYError *rotationError =
+        CreateRotationError(interfaceOrientation, deviceOrientation, nil, nil, nil, nil, nil, nil);
+    PerformOnMainRunLoop(^{
+      completionHandler(rotationError);
+    });
+    return;
+  }
+
+  PerformOnMainRunLoop(^{
+    XCUIDevice *sharedDevice = nil;
+    UIDevice *currentDevice = nil;
+    __block BOOL sendOrientationChangeNotification = NO;
+    NSObject *notificationLock = [[NSObject alloc] init];
+    NSNotificationCenter *notificationCenter = nil;
+    id notificationObserver = nil;
+    CFTimeInterval interactionTimeout = 0;
+    NSException *setupException = nil;
+    @try {
+      sharedDevice = [XCUIDevice sharedDevice];
+      interactionTimeout = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration);
+      currentDevice = [GREY_REMOTE_CLASS_IN_APP(UIDevice) currentDevice];
+      notificationCenter = [GREY_REMOTE_CLASS_IN_APP(NSNotificationCenter) defaultCenter];
+      notificationObserver =
+          [notificationCenter addObserverForName:UIDeviceOrientationDidChangeNotification
+                                          object:nil
+                                           queue:nil
+                                      usingBlock:^(NSNotification *_Nonnull note) {
+                                        @synchronized(notificationLock) {
+                                          sendOrientationChangeNotification = YES;
+                                        }
+                                      }];
+    } @catch (NSException *exception) {
+      setupException = exception;
+    }
+    if (setupException) {
+      completionHandler(ErrorFromException(setupException));
+      return;
+    }
+
+    dispatch_block_t removeObserverSafely = ^{
+      if (!notificationCenter || !notificationObserver) {
+        return;
+      }
+      @try {
+        [notificationCenter removeObserver:notificationObserver];
+      } @catch (NSException *ignored) {
+      }
+    };
+
+    void (^finishRotation)(BOOL, UIWindowScene *, GREYError *, GREYError *, NSError *) =
+        ^(BOOL success, UIWindowScene *scene, GREYError *syncErrorBeforeRotation,
+          GREYError *syncErrorAfterRotation, NSError *geometryError) {
+          removeObserverSafely();
+          if (!success) {
+            GREYError *rotationError = nil;
+            @try {
+              rotationError = CreateRotationError(
+                  interfaceOrientation, deviceOrientation, sharedDevice, currentDevice, scene,
+                  syncErrorBeforeRotation, syncErrorAfterRotation, geometryError);
+            } @catch (NSException *exception) {
+              rotationError = ErrorFromException(exception);
+            }
+            completionHandler(rotationError);
+            return;
+          }
+          BOOL shouldPostNotification = NO;
+          @synchronized(notificationLock) {
+            shouldPostNotification = sendOrientationChangeNotification;
+          }
+          if (shouldPostNotification) {
+            [[NSNotificationCenter defaultCenter]
+                postNotificationName:UIDeviceOrientationDidChangeNotification
+                              object:nil];
+          }
+          completionHandler(nil);
+        };
+
+    void (^handleException)(NSException *) = ^(NSException *exception) {
+      removeObserverSafely();
+      completionHandler(ErrorFromException(exception));
+    };
+
+    GREYWaitForAppToIdleWithTimeoutAndCompletionHandler(
+        interactionTimeout, ^(NSError *beforeWaitError) {
+          if (beforeWaitError) {
+            GREYError *syncError = GREYErrorFromError(beforeWaitError);
+            PerformOnMainRunLoop(^{
+              finishRotation(NO, nil, syncError, nil, nil);
+            });
+            return;
+          }
+          PerformOnMainRunLoop(^{
+            NSException *prepareException = nil;
+            @try {
+              BOOL alreadyAtTargetOrientation = NO;
+#if (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 160000)
+              if (@available(iOS 16.0, *)) {
+                UIWindowScene *currentScene =
+                    [GREY_REMOTE_CLASS_IN_APP(GREYUILibUtils) activeWindowScene];
+                alreadyAtTargetOrientation =
+                    currentScene &&
+                    currentScene.effectiveGeometry.interfaceOrientation == interfaceOrientation;
+              }
+#endif
+              if (GREYShouldSetXCUIDeviceOrientation(
+                      interfaceOrientation, deviceOrientation, alreadyAtTargetOrientation,
+                      sharedDevice.orientation, gCompensationCache)) {
+                GREYResetOrientationCompensationCache(&gCompensationCache);
+                [sharedDevice setOrientation:deviceOrientation];
+              }
+            } @catch (NSException *exception) {
+              prepareException = exception;
+            }
+            if (prepareException) {
+              handleException(prepareException);
+              return;
+            }
+            GREYWaitForAppToIdleWithTimeoutAndCompletionHandler(
+                interactionTimeout, ^(NSError *afterWaitError) {
+                  if (afterWaitError) {
+                    GREYError *syncError = GREYErrorFromError(afterWaitError);
+                    PerformOnMainRunLoop(^{
+                      finishRotation(NO, nil, nil, syncError, nil);
+                    });
+                    return;
+                  }
+                  PerformOnMainRunLoop(^{
+                    UIWindowScene *scene = nil;
+                    NSError *geometryError = nil;
+                    GREYError *syncErrorAfterRotation = nil;
+                    BOOL success = NO;
+                    NSException *rotationException = nil;
+                    @try {
+                      success = RotateApplicationToOrientation(
+                          interfaceOrientation, sharedDevice, currentDevice, interactionTimeout,
+                          &scene, &geometryError, &syncErrorAfterRotation);
+                    } @catch (NSException *exception) {
+                      rotationException = exception;
+                    }
+                    if (rotationException) {
+                      handleException(rotationException);
+                      return;
+                    }
+                    finishRotation(success, scene, nil, syncErrorAfterRotation, geometryError);
+                  });
+                });
+          });
+        });
+  });
 }
 
 - (NSString *)SystemAlertTextWithError:(NSError **)error {

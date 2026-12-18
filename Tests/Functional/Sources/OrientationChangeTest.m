@@ -17,6 +17,7 @@
 #import <UIKit/UIKit.h>
 #import <objc/runtime.h>
 #import "EarlGrey.h"
+#import "GREYHostApplicationDistantObject+AnimationsTest.h"
 #import "GREYHostApplicationDistantObject+RemoteTest.h"
 #import "BaseIntegrationTest.h"
 
@@ -163,6 +164,121 @@
   if (!hasNotch) {
     [EarlGrey rotateDeviceToOrientation:UIDeviceOrientationPortraitUpsideDown error:nil];
   }
+}
+
+- (void)testRotateInterfaceToOrientationWithCompletionHandler {
+  NSTimeInterval timeout = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration) + 5.0;
+
+  XCTestExpectation *landscapeExpectation =
+      [self expectationWithDescription:@"Rotated interface to landscape left"];
+  [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationLandscapeLeft
+                       completionHandler:^(NSError *error) {
+                         XCTAssertTrue([NSThread isMainThread]);
+                         XCTAssertNil(error);
+                         [landscapeExpectation fulfill];
+                       }];
+  [self waitForExpectationsWithTimeout:timeout handler:nil];
+
+  UIInterfaceOrientation appOrientation =
+      [[GREYHostApplicationDistantObject sharedInstance] appOrientation];
+  GREYAssertEqual(appOrientation, UIInterfaceOrientationLandscapeLeft,
+                  @"App orientation should now be landscape left.");
+
+  XCTestExpectation *portraitExpectation =
+      [self expectationWithDescription:@"Rotated interface back to portrait"];
+  [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationPortrait
+                       completionHandler:^(NSError *error) {
+                         XCTAssertTrue([NSThread isMainThread]);
+                         XCTAssertNil(error);
+                         [portraitExpectation fulfill];
+                       }];
+  [self waitForExpectationsWithTimeout:timeout handler:nil];
+
+  appOrientation = [[GREYHostApplicationDistantObject sharedInstance] appOrientation];
+  GREYAssertEqual(appOrientation, UIInterfaceOrientationPortrait,
+                  @"App orientation should now be portrait.");
+}
+
+- (void)testRotateInterfaceToOrientationWithCompletionHandlerInvalidOrientation {
+  XCTestExpectation *expectation =
+      [self expectationWithDescription:@"Invalid interface rotation failed"];
+  [EarlGrey
+      rotateInterfaceToOrientation:UIInterfaceOrientationUnknown
+                 completionHandler:^(NSError *error) {
+                   XCTAssertTrue([NSThread isMainThread]);
+                   XCTAssertNotNil(error);
+                   XCTAssertFalse([error isProxy]);
+                   XCTAssertTrue([error isKindOfClass:[GREYError class]]);
+                   XCTAssertEqualObjects(error.domain, kGREYSyntheticEventInjectionErrorDomain);
+                   XCTAssertEqual(error.code, kGREYOrientationChangeFailedErrorCode);
+                   [expectation fulfill];
+                 }];
+  [self waitForExpectationsWithTimeout:5.0 handler:nil];
+}
+
+- (void)testRotateInterfaceToOrientationWithCompletionHandlerPostsNotifications {
+  GREYHostApplicationDistantObject *distantObject =
+      [GREYHostApplicationDistantObject sharedInstance];
+  __block BOOL orientationChanged = NO;
+  [distantObject addObserverForOrientationChanged];
+  id observer = [[NSNotificationCenter defaultCenter]
+      addObserverForName:UIDeviceOrientationDidChangeNotification
+                  object:nil
+                   queue:nil
+              usingBlock:^(NSNotification *_Nonnull note) {
+                orientationChanged = YES;
+              }];
+  [self addTeardownBlock:^{
+    [[NSNotificationCenter defaultCenter] removeObserver:observer];
+  }];
+  GREYAssertFalse([distantObject didOrientationChange],
+                  @"App's orientation change BOOL should be NO initially.");
+  GREYAssertFalse(orientationChanged, @"Test's orientation change BOOL should be NO initially.");
+
+  NSTimeInterval timeout = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration) + 5.0;
+  XCTestExpectation *expectation =
+      [self expectationWithDescription:@"Rotated interface with notification forwarding"];
+  [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationLandscapeLeft
+                       completionHandler:^(NSError *error) {
+                         XCTAssertTrue([NSThread isMainThread]);
+                         XCTAssertNil(error);
+                         [expectation fulfill];
+                       }];
+  [self waitForExpectationsWithTimeout:timeout handler:nil];
+
+  GREYAssertTrue([distantObject didOrientationChange],
+                 @"App's orientation change BOOL should be YES after rotation.");
+  GREYAssertTrue(orientationChanged,
+                 @"Test's orientation change BOOL should be YES after rotation.");
+}
+
+- (void)testRotateInterfaceToOrientationWithCompletionHandlerTimeout {
+  UIWindow *mainWindow =
+      [[[GREY_REMOTE_CLASS_IN_APP(UIApplication) sharedApplication] windows] firstObject];
+  UIView *animatingView = [[GREYHostApplicationDistantObject sharedInstance]
+      viewWithAnimatingSublayerAddedToView:mainWindow
+                                forKeyPath:@"rotateInterfaceTimeout"];
+  [self addTeardownBlock:^{
+    [animatingView removeFromSuperview];
+  }];
+  GREYExecuteBlockWithConfigurationOverride(kGREYConfigKeyInteractionTimeoutDuration, @(0.1), ^{
+    XCTestExpectation *expectation =
+        [self expectationWithDescription:@"Interface rotation timed out"];
+    [EarlGrey
+        rotateInterfaceToOrientation:UIInterfaceOrientationLandscapeLeft
+                   completionHandler:^(NSError *error) {
+                     XCTAssertTrue([NSThread isMainThread]);
+                     XCTAssertNotNil(error);
+                     XCTAssertFalse([error isProxy]);
+                     XCTAssertTrue([error isKindOfClass:[GREYError class]]);
+                     XCTAssertEqualObjects(error.domain, kGREYSyntheticEventInjectionErrorDomain);
+                     XCTAssertEqual(error.code, kGREYOrientationChangeFailedErrorCode);
+                     XCTAssertTrue([error.localizedDescription
+                         containsString:@"Application did not idle before rotating."]);
+                     [expectation fulfill];
+                   }];
+    [self waitForExpectationsWithTimeout:10.0 handler:nil];
+  });
 }
 
 #if TARGET_OS_SIMULATOR && defined(__IPHONE_27_3) && \

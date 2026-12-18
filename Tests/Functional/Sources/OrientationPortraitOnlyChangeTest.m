@@ -109,4 +109,59 @@
   }
 }
 
+- (void)testRotateToUnsupportedOrientationWithCompletionHandler {
+  UIWindowScene *scene = [GREY_REMOTE_CLASS_IN_APP(GREYUILibUtils) activeWindowScene];
+  if (@available(iOS 16, *)) {
+    NSTimeInterval timeout = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration) + 5.0;
+    XCTestExpectation *expectation =
+        [self expectationWithDescription:@"Locked orientation rotation failed"];
+    __block NSError *capturedError = nil;
+    [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationLandscapeLeft
+                         completionHandler:^(NSError *error) {
+                           XCTAssertTrue([NSThread isMainThread]);
+                           capturedError = error;
+                           [expectation fulfill];
+                         }];
+    [self waitForExpectationsWithTimeout:timeout handler:nil];
+
+    GREYAssertNotNil(capturedError, @"Unsupported orientations should error out in iOS 16+.");
+    GREYAssertFalse([capturedError isProxy],
+                    @"Rotation error should be a local NSError/GREYError, not an eDO proxy.");
+    GREYAssertTrue([capturedError isKindOfClass:[GREYError class]],
+                   @"Rotation error should be a GREYError instance.");
+    GREYAssertEqualObjects(
+        capturedError.domain, kGREYSyntheticEventInjectionErrorDomain,
+        @"Rotation error domain should match kGREYSyntheticEventInjectionErrorDomain.");
+    GREYAssertEqual(capturedError.code, kGREYOrientationChangeFailedErrorCode,
+                    @"Rotation error code should match kGREYOrientationChangeFailedErrorCode.");
+    GREYAssertTrue([capturedError.userInfo[@"Recovery Suggestion"]
+                       containsString:@"Verify if orientation is locked"],
+                   @"Recovery suggestion should mention verifying orientation lock.");
+    GREYAssertNotNil(capturedError.userInfo[@"Description"],
+                     @"Error should include underlying geometry update error details.");
+    GREYAssertTrue(UIInterfaceOrientationIsPortrait(scene.effectiveGeometry.interfaceOrientation),
+                   @"Interface orientation should remain portrait");
+  } else {
+    NSTimeInterval timeout = GREY_CONFIG_DOUBLE(kGREYConfigKeyInteractionTimeoutDuration) + 5.0;
+    XCTestExpectation *expectation =
+        [self expectationWithDescription:@"Pre-iOS 16 unsupported rotation completed"];
+    __block NSError *capturedError = nil;
+    [EarlGrey rotateInterfaceToOrientation:UIInterfaceOrientationLandscapeLeft
+                         completionHandler:^(NSError *error) {
+                           XCTAssertTrue([NSThread isMainThread]);
+                           capturedError = error;
+                           [expectation fulfill];
+                         }];
+    [self waitForExpectationsWithTimeout:timeout handler:nil];
+
+    GREYAssertNil(capturedError, @"Pre-iOS 16 rotation should succeed without geometry error.");
+    UIDeviceOrientation appOrientation =
+        [GREY_REMOTE_CLASS_IN_APP(UIDevice) currentDevice].orientation;
+    GREYAssertEqual(appOrientation, UIDeviceOrientationLandscapeRight,
+                    @"Device orientation should now be landscape right");
+    GREYAssertTrue(UIInterfaceOrientationIsPortrait(scene.interfaceOrientation),
+                   @"Interface orientation should remain portrait");
+  }
+}
+
 @end
