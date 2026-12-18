@@ -16,7 +16,10 @@
 
 /**
  * An example bridging header to add to a Swift EarlGrey test to satisfy the
- * dependencies required by EarlGrey.swift.
+ * dependencies required by EarlGrey.swift and EarlGreySwiftTesting.swift.
+ *
+ * TestLib/XCTestCase/XCTestCase+GREYTestPrivate.h is an internal EarlGrey
+ * header for framework use only.
  */
 
 #import "AppFramework/Action/GREYAction.h"
@@ -27,3 +30,4 @@
 #import "CommonLib/Matcher/GREYMatcher.h"
 #import "TestLib/AlertHandling/XCTestCase+GREYSystemAlertHandler.h"
 #import "TestLib/EarlGrey.h"
+#import "TestLib/XCTestCase/XCTestCase+GREYTestPrivate.h"

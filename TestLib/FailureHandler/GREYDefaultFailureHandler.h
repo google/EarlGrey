@@ -16,6 +16,10 @@
 
 #import "GREYFailureHandler.h"
 
+@class GREYFrameworkException;
+
+NS_ASSUME_NONNULL_BEGIN
+
 /**
  * Failure handler that prints formatted exceptions and stack traces on failure,
  * including paths to the application's screenshots and saving them. It also prints
@@ -23,4 +27,18 @@
  */
 @interface GREYDefaultFailureHandler : NSObject <GREYFailureHandler>
 
+/**
+ * Saves failure screenshots for @c exception and returns a formatted log containing @c details,
+ * screenshot paths, and the application UI hierarchy.
+ *
+ * @param exception The exception causing the failure.
+ * @param details   The detail string passed into the failure handler.
+ *
+ * @return The formatted failure log string.
+ */
+- (NSString *)formattedLogForException:(GREYFrameworkException *)exception
+                               details:(nullable NSString *)details;
+
 @end
+
+NS_ASSUME_NONNULL_END

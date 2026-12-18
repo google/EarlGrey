@@ -15,6 +15,35 @@
 //
 
 import Foundation
+/// Task-local scope flags shared between `EarlGrey.swift` and `EarlGreySwiftTesting.swift`.
+@_spi(EarlGreySwiftTesting)
+@available(iOS 13, *)
+public enum EarlGreySwiftTestingScope {
+  /// Indicates that an outer `.earlGrey` trait scope already holds the process-wide execution lock.
+  @TaskLocal public static var hasTraitLock: Bool = false
+
+  /// Indicates that the current test case is running inside an active `.earlGrey` trait scope.
+  @TaskLocal public static var isActive: Bool = false
+}
+
+/// Hook implemented by `EarlGreySwiftTesting` so `EarlGreySwiftWrapper` can report missing
+/// `.earlGrey` traits without linking `Testing`.
+@_spi(EarlGreySwiftTesting)
+@objc public protocol GREYSwiftTestingTraitChecking {
+  @objc static func warnIfMissingEarlGreyTrait(file: String, line: UInt)
+}
+
+private enum EarlGreySwiftTestingBridge {
+  static let checker: GREYSwiftTestingTraitChecking.Type? =
+    NSClassFromString("GREYSwiftTestingTraitChecker")
+    as? GREYSwiftTestingTraitChecking.Type
+}
+
+private func warnIfMissingEarlGreyTrait(file: StaticString, line: UInt) {
+  EarlGreySwiftTestingBridge.checker?.warnIfMissingEarlGreyTrait(
+    file: "\(file)", line: line)
+}
+
 public func GREYAssert(
   _ expression: @autoclosure () -> Bool,
   _ reason: @autoclosure () -> String = "Assert on expression Failed",
@@ -112,16 +141,29 @@ public func GREYWaitForAppToIdle(
   file: StaticString = #file,
   line: UInt = #line
 ) {
+  _ = greyWaitForAppToIdle(timeoutDescription(), file: file, line: line)
+}
+
+private func greyWaitForAppToIdle(
+  _ timeoutDescription: @autoclosure () -> String =
+    "EarlGrey timed out while waiting for the app to idle.",
+  file: StaticString,
+  line: UInt
+) -> Bool {
+  warnIfMissingEarlGreyTrait(file: file, line: line)
   var error: NSError?
   GREYWaitForAppToIdleWithError(&error)
   if error == nil {
-    return
+    return true
   }
-  EarlGrey.handle(
+  EarlGrey.handleWithoutTraitCheck(
     GREYFrameworkException(
       name: kGREYTimeoutException,
       reason: timeoutDescription()),
-    details: error.debugDescription, file: file, line: line)
+    details: error.debugDescription,
+    file: file,
+    line: line)
+  return false
 }
 
 /// Waits for the application to idle within a timeout on a background queue of the test to enable
@@ -137,16 +179,19 @@ public func GREYWaitForAppToIdle(
   file: StaticString = #file,
   line: UInt = #line
 ) {
+  warnIfMissingEarlGreyTrait(file: file, line: line)
   var error: NSError?
   GREYWaitForAppToIdleWithTimeoutAndError(timeout, &error)
   if error == nil {
     return
   }
-  EarlGrey.handle(
+  EarlGrey.handleWithoutTraitCheck(
     GREYFrameworkException(
       name: kGREYTimeoutException,
       reason: timeoutDescription()),
-    details: error.debugDescription, file: file, line: line)
+    details: error.debugDescription,
+    file: file,
+    line: line)
 }
 
 /// Asynchronously waits for the application to idle on a background queue of the test without
@@ -154,7 +199,11 @@ public func GREYWaitForAppToIdle(
 ///
 /// - Throws: An error if the application fails to idle before the interaction timeout.
 @available(iOS 13, *)
-public func GREYWaitForAppToIdle() async throws {
+public func GREYWaitForAppToIdle(
+  file: StaticString = #file,
+  line: UInt = #line
+) async throws {
+  warnIfMissingEarlGreyTrait(file: file, line: line)
   try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
     GREYWaitForAppToIdleWithCompletionHandler { error in
       if let error = error {
@@ -172,7 +221,12 @@ public func GREYWaitForAppToIdle() async throws {
 /// - Parameter timeout: The timeout within which the application must idle.
 /// - Throws: An error if the application fails to idle before `timeout`.
 @available(iOS 13, *)
-public func GREYWaitForAppToIdle(_ timeout: CFTimeInterval) async throws {
+public func GREYWaitForAppToIdle(
+  _ timeout: CFTimeInterval,
+  file: StaticString = #file,
+  line: UInt = #line
+) async throws {
+  warnIfMissingEarlGreyTrait(file: file, line: line)
   try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
     GREYWaitForAppToIdleWithTimeoutAndCompletionHandler(timeout) { error in
       if let error = error {
@@ -191,9 +245,11 @@ private func GREYAssert(
   file: StaticString = #file,
   line: UInt = #line
 ) {
-  GREYWaitForAppToIdle()
+  guard greyWaitForAppToIdle(file: file, line: line) else {
+    return
+  }
   if !expression() {
-    EarlGrey.handle(
+    EarlGrey.handleWithoutTraitCheck(
       GREYFrameworkException(
         name: kGREYAssertionFailedException,
         reason: reason()),
@@ -213,13 +269,29 @@ private func GREYAssert(
 ///
 /// - Attention: EarlGrey only supports initializers, methods, and properties that are marked
 ///   `@objc dynamic`. Trying to call other types of methods will crash the test process.
-public func GREYRemoteClassInApp<T: NSObject>(_ classVal: T.Type) -> T.Type {
+public func GREYRemoteClassInApp<T: NSObject>(
+  _ classVal: T.Type,
+  file: StaticString = #file,
+  line: UInt = #line
+) -> T.Type {
+  warnIfMissingEarlGreyTrait(file: file, line: line)
   let portNumber = GREYTestApplicationDistantObject.sharedInstance.hostPort
   let hostPort = EDOHostPort(port: portNumber, name: nil, deviceSerialNumber: nil)
   guard let remoteClass = remoteClassObject(of: classVal, on: hostPort) else {
-    GREYFail("Failed to fetch remote class \(classVal)", "The class does not exist in the app")
-    // GREYFail will interrupt the test and the execution will never reach this line.
-    return classVal
+    EarlGrey.handleWithoutTraitCheck(
+      GREYFrameworkException(
+        name: kGREYAssertionFailedException,
+        reason: "Failed to fetch remote class \(classVal)"),
+      details: "The class does not exist in the app",
+      file: file,
+      line: line)
+    // In XCTest, handling the failure throws an ObjC exception and never returns. In Swift
+    // Testing, `GREYSwiftTestingFailureHandler` records an `Issue` and returns, so halt here
+    // instead of silently returning the local `classVal`.
+    fatalError(
+      "Failed to fetch remote class \(classVal): the class does not exist in the app",
+      file: file,
+      line: line)
   }
   return remoteClass
 }
@@ -229,13 +301,17 @@ public func GREYRemoteClassInApp<T: NSObject>(_ classVal: T.Type) -> T.Type {
 public struct EarlGrey {
   private init() {}
 
+  private static func invoked(file: StaticString, line: UInt) -> EarlGreyImpl {
+    warnIfMissingEarlGreyTrait(file: file, line: line)
+    return EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line)
+  }
+
   public static func selectElement(
     with matcher: GREYMatcher,
     file: StaticString = #file,
     line: UInt = #line
   ) -> GREYInteraction {
-    return EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line)
-      .selectElement(with: matcher)
+    return invoked(file: file, line: line).selectElement(with: matcher)
   }
 
   public static func rotateDevice(
@@ -243,8 +319,7 @@ public struct EarlGrey {
     file: StaticString = #file,
     line: UInt = #line
   ) throws {
-    return try EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line)
-      .rotateDevice(to: orientation)
+    return try invoked(file: file, line: line).rotateDevice(to: orientation)
   }
 
   /// Rotates the interface to `orientation`. Pre- and post-device-orientation idle waits are
@@ -259,14 +334,13 @@ public struct EarlGrey {
     line: UInt = #line
   ) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line)
-        .rotateInterface(to: orientation) { error in
-          if let error = error {
-            continuation.resume(throwing: error)
-          } else {
-            continuation.resume()
-          }
+      invoked(file: file, line: line).rotateInterface(to: orientation) { error in
+        if let error = error {
+          continuation.resume(throwing: error)
+        } else {
+          continuation.resume()
         }
+      }
     }
   }
 
@@ -274,7 +348,7 @@ public struct EarlGrey {
     file: StaticString = #file,
     line: UInt = #line
   ) throws {
-    return try EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).shakeDevice()
+    return try invoked(file: file, line: line).shakeDevice()
   }
 
   @available(iOS 13, *)
@@ -283,7 +357,7 @@ public struct EarlGrey {
     line: UInt = #line
   ) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).shakeDevice { error in
+      invoked(file: file, line: line).shakeDevice { error in
         if let error = error {
           continuation.resume(throwing: error)
         } else {
@@ -299,7 +373,19 @@ public struct EarlGrey {
     file: StaticString = #file,
     line: UInt = #line
   ) {
-    return EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line)
+    return invoked(file: file, line: line).handle(exception, details: details)
+  }
+
+  /// Handles an internal failure after the entry point has already checked for `.earlGrey`, so
+  /// failing `GREYAssert*` / `GREYWaitForAppToIdle` / `GREYRemoteClassInApp` calls do not record a
+  /// duplicate missing-trait `Issue`.
+  internal static func handleWithoutTraitCheck(
+    _ exception: GREYFrameworkException,
+    details: String,
+    file: StaticString,
+    line: UInt
+  ) {
+    EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line)
       .handle(exception, details: details)
   }
 
@@ -307,7 +393,7 @@ public struct EarlGrey {
     file: StaticString = #file,
     line: UInt = #line
   ) throws {
-    try EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).dismissKeyboard()
+    try invoked(file: file, line: line).dismissKeyboard()
   }
 
   @available(iOS 13, *)
@@ -316,7 +402,7 @@ public struct EarlGrey {
     line: UInt = #line
   ) async throws {
     try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-      EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).dismissKeyboard { error in
+      invoked(file: file, line: line).dismissKeyboard { error in
         if let error = error {
           continuation.resume(throwing: error)
         } else {
@@ -330,7 +416,7 @@ public struct EarlGrey {
     file: StaticString = #file,
     line: UInt = #line
   ) throws -> Bool {
-    return try EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).isKeyboardShown()
+    return try invoked(file: file, line: line).isKeyboardShown()
   }
 
   @available(iOS 13, *)
@@ -339,7 +425,7 @@ public struct EarlGrey {
     line: UInt = #line
   ) async throws -> Bool {
     return try await withCheckedThrowingContinuation { continuation in
-      EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line).isKeyboardShown {
+      invoked(file: file, line: line).isKeyboardShown {
         isShown, error in
         if let error = error {
           continuation.resume(throwing: error)
@@ -357,8 +443,7 @@ public struct EarlGrey {
     file: StaticString = #file,
     line: UInt = #line
   ) throws {
-    try EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line)
-      .openDeepLinkURL(url, with: application)
+    try invoked(file: file, line: line).openDeepLinkURL(url, with: application)
   }
 
   public static func setHostApplicationCrashHandler(
@@ -366,8 +451,7 @@ public struct EarlGrey {
     file: StaticString = #file,
     line: UInt = #line
   ) {
-    return EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line)
-      .setHostApplicationCrashHandler(handler)
+    return invoked(file: file, line: line).setHostApplicationCrashHandler(handler)
   }
 }
 

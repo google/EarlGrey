@@ -37,4 +37,5 @@
 #import "GREYCondition.h"
 #import "EarlGreyImpl+XCUIApplication.h"
 #import "GREYElementInteractionProxy.h"
+#import "GREYDefaultFailureHandler.h"
 #import "XCTestCase+GREYTest.h"

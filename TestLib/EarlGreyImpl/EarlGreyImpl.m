@@ -37,6 +37,8 @@
 #import "GREYUIWindowProvider.h"
 #import "GREYUILibUtils.h"
 
+NSString *const kGREYUnknownFileName = @"UNKNOWN FILE";
+
 #if TARGET_OS_IOS
 
 static GREYError *ErrorFromException(NSException *exception) {

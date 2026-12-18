@@ -22,7 +22,6 @@
 #import "GREYFatalAsserts.h"
 #import "GREYThrowDefines.h"
 #import "GREYErrorConstants.h"
-#import "GREYFrameworkException.h"
 #import "GREYFailureHandlerHelpers.h"
 #import "GREYFailureScreenshotSaver.h"
 #import "XCTestCase+GREYTest.h"
@@ -40,10 +39,22 @@
   _lineNumber = lineNumber;
 }
 
+- (NSString *)formattedLogForException:(GREYFrameworkException *)exception
+                               details:(nullable NSString *)details {
+  GREYThrowOnNilParameter(exception);
+  GREYFailureScreenshots *screenshotPaths = [self screenshotPathsForException:exception];
+  NSMutableString *output = [(details ?: @"") mutableCopy];
+  for (NSString *key in screenshotPaths.allKeys) {
+    [output appendFormat:@"\n%@: %@\n", key, screenshotPaths[key]];
+  }
+  [output appendString:GREYAppUIHierarchyFromException(exception, details)];
+  return output;
+}
+
 - (void)handleException:(GREYFrameworkException *)exception details:(NSString *)details {
   GREYThrowOnNilParameter(exception);
   XCTestCase *currentTestCase = [XCTestCase grey_currentTestCase];
-  NSString *log = [self logForException:exception details:details currentTestCase:currentTestCase];
+  NSString *log = [self formattedLogForException:exception details:details];
   if (currentTestCase) {
     [currentTestCase grey_markAsFailedAtLine:_lineNumber inFile:_fileName description:log];
   } else {
@@ -72,26 +83,6 @@
                                                          toDirectory:screenshotDir];
   GREYFatalAssertWithMessage(screenshotPaths, @"Screenshots must be present");
   return screenshotPaths;
-}
-
-/**
- * @return The console log that should be outputted.
- *
- * @param exception       The exception causing the failure.
- * @param details         The detail string passed into the failure handler, which can be the
- *                        GREYError description.
- * @param currentTestCase The test case that has failed.
- */
-- (NSString *)logForException:(GREYFrameworkException *)exception
-                      details:(NSString *)details
-              currentTestCase:(XCTestCase *)currentTestCase {
-  GREYFailureScreenshots *screenshotPaths = [self screenshotPathsForException:exception];
-  NSMutableString *output = [details mutableCopy];
-  for (NSString *key in screenshotPaths.allKeys) {
-    [output appendFormat:@"\n%@: %@\n", key, screenshotPaths[key]];
-  }
-  [output appendString:GREYAppUIHierarchyFromException(exception, details)];
-  return output;
 }
 
 @end

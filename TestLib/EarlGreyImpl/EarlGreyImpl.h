@@ -64,13 +64,16 @@ NS_ASSUME_NONNULL_BEGIN
  */
 GREY_EXTERN NSString *const GREYFailureHandlerKey;
 
+/** Fallback file name used when @c __FILE__ cannot be converted to a UTF-8 string. */
+GREY_EXTERN NSString *const kGREYUnknownFileName;
+
 /**
  * Convenience replacement for every EarlGrey method call with
  * EarlGreyImpl::invokedFromFile:lineNumber: so it can get the invocation file and line to report
  * to XCTest on failure.
  */
-#define EarlGrey                                                                            \
-  [EarlGreyImpl invokedFromFile:[NSString stringWithUTF8String:__FILE__] ?: @"UNKNOWN FILE" \
+#define EarlGrey                                                                                 \
+  [EarlGreyImpl invokedFromFile:[NSString stringWithUTF8String:__FILE__] ?: kGREYUnknownFileName \
                      lineNumber:__LINE__]
 
 /** Crash handler block type definiton used for handling app-side crashes. */
