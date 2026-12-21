@@ -446,6 +446,37 @@ public struct EarlGrey {
     try invoked(file: file, line: line).openDeepLinkURL(url, with: application)
   }
 
+  /// Opens a deeplink URL from Safari or falls back to in-app dispatch, throwing any failure
+  /// instead of invoking `GREYFailureHandler`.
+  ///
+  /// Safari UI automation and target-app foreground activation run synchronously on the main thread
+  /// before suspension; only in-app URL routing and app-idle waits execute asynchronously. This
+  /// method can still block the main thread during those synchronous stages. On non-iOS platforms,
+  /// it throws a `GREYError` with `kGREYDeeplinkErrorDomain` and
+  /// `GREYDeeplinkTestErrorCode.actionFailedError`.
+  ///
+  /// - Parameters:
+  ///   - url: The deeplink URL string to open.
+  ///   - application: The `XCUIApplication` to use to trigger the deep link.
+  @available(iOS 13, *)
+  @MainActor
+  public static func openDeepLinkURL(
+    _ url: String,
+    with application: XCUIApplication,
+    file: StaticString = #file,
+    line: UInt = #line
+  ) async throws {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+      invoked(file: file, line: line).openDeepLinkURL(url, with: application) { error in
+        if let error = error {
+          continuation.resume(throwing: error)
+        } else {
+          continuation.resume()
+        }
+      }
+    }
+  }
+
   public static func setHostApplicationCrashHandler(
     _ handler: GREYHostApplicationCrashHandler?,
     file: StaticString = #file,

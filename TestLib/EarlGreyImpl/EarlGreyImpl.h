@@ -196,6 +196,30 @@ typedef void (^GREYHostApplicationCrashHandler)(void);
 - (BOOL)openDeepLinkURL:(NSString *)URL
         withApplication:(XCUIApplication *)application
                   error:(NSError **)error;
+
+/**
+ * Opens a deeplink URL from Safari or falls back to in-app dispatch, invoking
+ * @c completionHandler asynchronously on the main thread when complete.
+ *
+ * On iOS, this method must be called on the main thread (enforced by an assertion). Safari UI
+ * automation and target-app foreground activation run synchronously on the main thread before this
+ * method returns; only in-app URL routing and app-idle waits execute asynchronously. This method
+ * can still block the main thread during those synchronous stages. On non-iOS platforms,
+ * @c completionHandler is invoked asynchronously on the main thread with a @c GREYError
+ * (@c kGREYDeeplinkErrorDomain, @c GREYDeeplinkActionFailedError).
+ *
+ * Skips @c GREYFailureHandler and passes any failure, including early validation and foreground
+ * activation errors, asynchronously to @c completionHandler.
+ *
+ * @param URL               The deeplink @c URL string that is going to be opened.
+ * @param application       The @c XCUIApplication to use to trigger the deep link.
+ * @param completionHandler Called asynchronously on the main thread with @c nil on success, or an
+ *                          @c NSError on failure.
+ */
+- (void)openDeepLinkURL:(NSString *)URL
+        withApplication:(XCUIApplication *)application
+      completionHandler:(void (^)(NSError *_Nullable error))completionHandler
+    NS_SWIFT_DISABLE_ASYNC;
 #endif  // defined(__IPHONE_11_0)
 
 /**
