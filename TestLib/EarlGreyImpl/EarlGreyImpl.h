@@ -292,6 +292,26 @@ typedef void (^GREYHostApplicationCrashHandler)(void);
 - (void)handleException:(GREYFrameworkException *)exception details:(NSString *)details;
 
 /**
+ * Invokes GREYFailureHandler::handleException:details: on the failure handler for the current
+ * thread while preventing an Objective-C @c NSException from escaping. If the failure handler
+ * raises without recording an @c XCTIssue while a current @c XCTestCase is active, records a
+ * fallback @c XCTIssue at @c file and @c line and restores @c continueAfterFailure before
+ * returning @c nil. If no current @c XCTestCase is active and the handler raises, returns the
+ * caught @c NSException instead of rethrowing so Swift callers can handle it without unwinding.
+ *
+ * @param exception The exception to be handled.
+ * @param details   Any extra details about the failure.
+ * @param file      The source file path used for fallback @c XCTIssue attribution.
+ * @param line      The source line number used for fallback @c XCTIssue attribution.
+ *
+ * @return The caught @c NSException if the handler raised with no active @c XCTestCase, or @c nil.
+ */
+- (nullable NSException *)handleExceptionWithoutRaising:(GREYFrameworkException *)exception
+                                                details:(nullable NSString *)details
+                                                   file:(nullable NSString *)file
+                                                   line:(NSUInteger)line NS_REFINED_FOR_SWIFT;
+
+/**
  * Sets the dispatch policy of all remote calls from app-under-test to the test process. The
  * default value is @c GREYRemoteExecutionDispatchPolicyMain.
  *

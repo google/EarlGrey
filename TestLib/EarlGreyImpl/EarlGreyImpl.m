@@ -35,6 +35,7 @@
 #import "GREYRemoteExecutor.h"
 #import "GREYDefaultFailureHandler.h"
 #import "XCTestCase+GREYTest.h"
+#import "XCTestCase+GREYTestPrivate.h"
 #import "GREYUIWindowProvider.h"
 #import "GREYUILibUtils.h"
 
@@ -684,6 +685,70 @@ static BOOL OpenDeepLinkViaSafari(NSString *URL, XCUIApplication *application) {
 - (void)handleException:(GREYFrameworkException *)exception details:(NSString *)details {
   id<GREYFailureHandler> failureHandler = GREYGetCurrentFailureHandler();
   [failureHandler handleException:exception details:details];
+}
+
+- (nullable NSException *)handleExceptionWithoutRaising:(GREYFrameworkException *)exception
+                                                details:(nullable NSString *)details
+                                                   file:(nullable NSString *)file
+                                                   line:(NSUInteger)line {
+  id<GREYFailureHandler> failureHandler = GREYGetCurrentFailureHandler();
+  XCTestCase *currentTestCase = [XCTestCase grey_currentTestCase];
+  NSUInteger issueCountBefore = [XCTestCase grey_recordedIssueCount];
+  BOOL originalContinueAfterFailure = currentTestCase ? currentTestCase.continueAfterFailure : YES;
+  __block NSException *unhandledException = nil;
+  [XCTestCase grey_performWithoutRecordIssueInterruption:^{
+    @try {
+      [failureHandler handleException:exception details:details];
+    } @catch (NSException *caughtException) {
+      if (!currentTestCase) {
+        unhandledException = caughtException;
+        return;
+      }
+      if ([XCTestCase grey_recordedIssueCount] == issueCountBefore) {
+        currentTestCase.continueAfterFailure = YES;
+        NSString *compactDescription = exception.reason.length ? exception.reason : exception.name;
+        if (!compactDescription.length) {
+          compactDescription = caughtException.reason.length
+                                   ? caughtException.reason
+                                   : (caughtException.name.length ? caughtException.name
+                                                                  : @"EarlGrey assertion failed.");
+        }
+        NSMutableArray<NSString *> *detailParts = [NSMutableArray array];
+        if (details.length) {
+          [detailParts addObject:details];
+        }
+        if (caughtException.reason.length &&
+            ![caughtException.reason isEqualToString:compactDescription]) {
+          [detailParts addObject:caughtException.reason];
+        } else if (!caughtException.reason.length && caughtException.name.length &&
+                   ![caughtException.name isEqualToString:compactDescription]) {
+          [detailParts addObject:caughtException.name];
+        }
+        NSString *detailedDescription =
+            detailParts.count ? [detailParts componentsJoinedByString:@"\n"] : nil;
+        XCTSourceCodeContext *context = nil;
+        if (file.length && line <= (NSUInteger)NSIntegerMax) {
+          XCTSourceCodeLocation *location =
+              [[XCTSourceCodeLocation alloc] initWithFilePath:file lineNumber:(NSInteger)line];
+          context = [[XCTSourceCodeContext alloc] initWithLocation:location];
+        } else {
+          context = [[XCTSourceCodeContext alloc] init];
+        }
+        XCTIssue *issue = [[XCTIssue alloc] initWithType:XCTIssueTypeAssertionFailure
+                                      compactDescription:compactDescription
+                                     detailedDescription:detailedDescription
+                                       sourceCodeContext:context
+                                         associatedError:nil
+                                             attachments:@[]];
+        [currentTestCase recordIssue:issue];
+      }
+    } @finally {
+      if (currentTestCase) {
+        currentTestCase.continueAfterFailure = originalContinueAfterFailure;
+      }
+    }
+  }];
+  return unhandledException;
 }
 
 - (BOOL)isKeyboardShownWithError:(NSError **)error {

@@ -31,6 +31,35 @@ public enum EarlGreySwiftTestingScope {
 @_spi(EarlGreySwiftTesting)
 @objc public protocol GREYSwiftTestingTraitChecking {
   @objc static func warnIfMissingEarlGreyTrait(file: String, line: UInt)
+
+  /// Records an `Issue` and returns `true` when called inside Swift Testing.
+  @objc static func recordSynchronousCallIssue(api: String, file: String, line: UInt) -> Bool
+
+  /// Returns `true` when executing inside a Swift Testing `@Test` context.
+  @objc static func isInSwiftTesting() -> Bool
+
+  /// Records a Swift Testing `Issue` and returns `true` when `Test.current` is set without an
+  /// active `.earlGrey` trait scope.
+  @objc static func recordFailureIssueIfInSwiftTesting(
+    _ exception: GREYFrameworkException,
+    details: String,
+    file: String,
+    line: UInt
+  ) -> Bool
+
+  /// Records a Swift Testing `Issue` for an `NSException` caught during an async failure when
+  /// `Test.current` is set (including `.earlGrey` trait scopes).
+  @objc static func recordUncaughtExceptionIssueIfInSwiftTesting(
+    _ caughtException: NSException,
+    originalException: GREYFrameworkException,
+    details: String,
+    file: String,
+    line: UInt
+  ) -> Bool
+}
+
+private struct UncheckedFailureBox<Value>: @unchecked Sendable {
+  let value: Value
 }
 
 private enum EarlGreySwiftTestingBridge {
@@ -44,15 +73,40 @@ private func warnIfMissingEarlGreyTrait(file: StaticString, line: UInt) {
     file: "\(file)", line: line)
 }
 
+/// Returns `true` if a synchronous API that spins the caller's run loop was called inside Swift
+/// Testing. Swift Testing runs tests as Swift concurrency jobs, so the spin never ends on the main
+/// actor and crashes off the main thread; callers must return without running the API.
+private func rejectSynchronousCallInSwiftTesting(
+  _ api: String, file: StaticString, line: UInt
+) -> Bool {
+  return EarlGreySwiftTestingBridge.checker?.recordSynchronousCallIssue(
+    api: api, file: "\(file)", line: line) ?? false
+}
+
+@available(*, noasync, message: "Use 'await GREYAssert(_:_:)'")
 public func GREYAssert(
   _ expression: @autoclosure () -> Bool,
   _ reason: @autoclosure () -> String = "Assert on expression Failed",
   file: StaticString = #file,
   line: UInt = #line
 ) {
-  GREYAssert(expression(), reason(), "Expected expression to be true", file: file, line: line)
+  GREYAssert(
+    expression(), reason(), "Expected expression to be true", api: "GREYAssert", file: file,
+    line: line)
 }
 
+@available(iOS 13, *)
+public nonisolated(nonsending) func GREYAssert(
+  _ expression: @autoclosure () -> Bool,
+  _ reason: @autoclosure () -> String = "Assert on expression Failed",
+  file: StaticString = #file,
+  line: UInt = #line
+) async {
+  await greyAssertAsync(
+    expression(), reason(), "Expected expression to be true", file: file, line: line)
+}
+
+@available(*, noasync, message: "Use 'await GREYAssertTrue(_:_:)'")
 public func GREYAssertTrue(
   _ expression: @autoclosure () -> Bool,
   _ reason: @autoclosure () -> String = "Expression is not true",
@@ -60,9 +114,22 @@ public func GREYAssertTrue(
   line: UInt = #line
 ) {
   GREYAssert(
+    expression(), reason(), "Expected the boolean expression to be true", api: "GREYAssertTrue",
+    file: file, line: line)
+}
+
+@available(iOS 13, *)
+public nonisolated(nonsending) func GREYAssertTrue(
+  _ expression: @autoclosure () -> Bool,
+  _ reason: @autoclosure () -> String = "Expression is not true",
+  file: StaticString = #file,
+  line: UInt = #line
+) async {
+  await greyAssertAsync(
     expression(), reason(), "Expected the boolean expression to be true", file: file, line: line)
 }
 
+@available(*, noasync, message: "Use 'await GREYAssertFalse(_:_:)'")
 public func GREYAssertFalse(
   _ expression: @autoclosure () -> Bool,
   _ reason: @autoclosure () -> String = "Expression is not false",
@@ -70,9 +137,22 @@ public func GREYAssertFalse(
   line: UInt = #line
 ) {
   GREYAssert(
+    !expression(), reason(), "Expected the boolean expression to be false", api: "GREYAssertFalse",
+    file: file, line: line)
+}
+
+@available(iOS 13, *)
+public nonisolated(nonsending) func GREYAssertFalse(
+  _ expression: @autoclosure () -> Bool,
+  _ reason: @autoclosure () -> String = "Expression is not false",
+  file: StaticString = #file,
+  line: UInt = #line
+) async {
+  await greyAssertAsync(
     !expression(), reason(), "Expected the boolean expression to be false", file: file, line: line)
 }
 
+@available(*, noasync, message: "Use 'await GREYAssertNotNil(_:_:)'")
 public func GREYAssertNotNil(
   _ expression: @autoclosure () -> Any?,
   _ reason: @autoclosure () -> String = "Expression is nil",
@@ -80,18 +160,45 @@ public func GREYAssertNotNil(
   line: UInt = #line
 ) {
   GREYAssert(
+    expression() != nil, reason(), "Expected expression to be not nil", api: "GREYAssertNotNil",
+    file: file, line: line)
+}
+
+@available(iOS 13, *)
+public nonisolated(nonsending) func GREYAssertNotNil(
+  _ expression: @autoclosure () -> Any?,
+  _ reason: @autoclosure () -> String = "Expression is nil",
+  file: StaticString = #file,
+  line: UInt = #line
+) async {
+  await greyAssertAsync(
     expression() != nil, reason(), "Expected expression to be not nil", file: file, line: line)
 }
 
+@available(*, noasync, message: "Use 'await GREYAssertNil(_:_:)'")
 public func GREYAssertNil(
   _ expression: @autoclosure () -> Any?,
   _ reason: @autoclosure () -> String = "Expression is not nil",
   file: StaticString = #file,
   line: UInt = #line
 ) {
-  GREYAssert(expression() == nil, reason(), "Expected expression to be nil", file: file, line: line)
+  GREYAssert(
+    expression() == nil, reason(), "Expected expression to be nil", api: "GREYAssertNil",
+    file: file, line: line)
 }
 
+@available(iOS 13, *)
+public nonisolated(nonsending) func GREYAssertNil(
+  _ expression: @autoclosure () -> Any?,
+  _ reason: @autoclosure () -> String = "Expression is not nil",
+  file: StaticString = #file,
+  line: UInt = #line
+) async {
+  await greyAssertAsync(
+    expression() == nil, reason(), "Expected expression to be nil", file: file, line: line)
+}
+
+@available(*, noasync, message: "Use 'await GREYAssertEqual(_:_:_:)'")
 public func GREYAssertEqual<T: Equatable>(
   _ left: @autoclosure () -> T?,
   _ right: @autoclosure () -> T?,
@@ -100,10 +207,24 @@ public func GREYAssertEqual<T: Equatable>(
   line: UInt = #line
 ) {
   GREYAssert(
+    left() == right(), reason(), "Expected left term to be equal to right term",
+    api: "GREYAssertEqual", file: file, line: line)
+}
+
+@available(iOS 13, *)
+public nonisolated(nonsending) func GREYAssertEqual<T: Equatable>(
+  _ left: @autoclosure () -> T?,
+  _ right: @autoclosure () -> T?,
+  _ reason: @autoclosure () -> String = "Expression's compared values are not equal",
+  file: StaticString = #file,
+  line: UInt = #line
+) async {
+  await greyAssertAsync(
     left() == right(), reason(), "Expected left term to be equal to right term", file: file,
     line: line)
 }
 
+@available(*, noasync, message: "Use 'await GREYAssertNotEqual(_:_:_:)'")
 public func GREYAssertNotEqual<T: Equatable>(
   _ left: @autoclosure () -> T?,
   _ right: @autoclosure () -> T?,
@@ -112,6 +233,21 @@ public func GREYAssertNotEqual<T: Equatable>(
   line: UInt = #line
 ) {
   GREYAssert(
+    left() != right(),
+    reason(),
+    "Expected left term to not equal the right term", api: "GREYAssertNotEqual", file: file,
+    line: line)
+}
+
+@available(iOS 13, *)
+public nonisolated(nonsending) func GREYAssertNotEqual<T: Equatable>(
+  _ left: @autoclosure () -> T?,
+  _ right: @autoclosure () -> T?,
+  _ reason: @autoclosure () -> String = "Expression's compared values are equal",
+  file: StaticString = #file,
+  line: UInt = #line
+) async {
+  await greyAssertAsync(
     left() != right(),
     reason(),
     "Expected left term to not equal the right term", file: file, line: line)
@@ -135,6 +271,7 @@ public func GREYFail(
 ///
 /// - Parameters:
 ///   - timeoutDescription: The description to be printed if the application doesn't idle.
+@available(*, noasync, message: "Use 'try await GREYWaitForAppToIdle()'")
 public func GREYWaitForAppToIdle(
   _ timeoutDescription: @autoclosure () -> String =
     "EarlGrey timed out while waiting for the app to idle.",
@@ -147,9 +284,13 @@ public func GREYWaitForAppToIdle(
 private func greyWaitForAppToIdle(
   _ timeoutDescription: @autoclosure () -> String =
     "EarlGrey timed out while waiting for the app to idle.",
+  api: String = "GREYWaitForAppToIdle",
   file: StaticString,
   line: UInt
 ) -> Bool {
+  if rejectSynchronousCallInSwiftTesting(api, file: file, line: line) {
+    return false
+  }
   warnIfMissingEarlGreyTrait(file: file, line: line)
   var error: NSError?
   GREYWaitForAppToIdleWithError(&error)
@@ -172,6 +313,7 @@ private func greyWaitForAppToIdle(
 /// - Parameters:
 ///   - timeout: The timeout within which the application must idle.
 ///   - timeoutDescription: The description to be printed if the application doesn't idle.
+@available(*, noasync, message: "Use 'try await GREYWaitForAppToIdle(_:)'")
 public func GREYWaitForAppToIdle(
   _ timeout: CFTimeInterval,
   _ timeoutDescription: @autoclosure () -> String =
@@ -179,6 +321,9 @@ public func GREYWaitForAppToIdle(
   file: StaticString = #file,
   line: UInt = #line
 ) {
+  if rejectSynchronousCallInSwiftTesting("GREYWaitForAppToIdle(_:)", file: file, line: line) {
+    return
+  }
   warnIfMissingEarlGreyTrait(file: file, line: line)
   var error: NSError?
   GREYWaitForAppToIdleWithTimeoutAndError(timeout, &error)
@@ -194,6 +339,28 @@ public func GREYWaitForAppToIdle(
     line: line)
 }
 
+@available(iOS 13, *)
+enum GREYAssertAsyncHooks {
+  @TaskLocal static var waitForAppToIdle: (@Sendable () async throws -> Void)? = nil
+}
+
+@available(iOS 13, *)
+private func greyWaitForAppToIdleAsync() async throws {
+  if let hook = GREYAssertAsyncHooks.waitForAppToIdle {
+    try await hook()
+    return
+  }
+  try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+    GREYWaitForAppToIdleWithCompletionHandler { error in
+      if let error = error {
+        continuation.resume(throwing: error)
+      } else {
+        continuation.resume()
+      }
+    }
+  }
+}
+
 /// Asynchronously waits for the application to idle on a background queue of the test without
 /// spinning the caller's runloop.
 ///
@@ -204,15 +371,7 @@ public func GREYWaitForAppToIdle(
   line: UInt = #line
 ) async throws {
   warnIfMissingEarlGreyTrait(file: file, line: line)
-  try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-    GREYWaitForAppToIdleWithCompletionHandler { error in
-      if let error = error {
-        continuation.resume(throwing: error)
-      } else {
-        continuation.resume()
-      }
-    }
-  }
+  try await greyWaitForAppToIdleAsync()
 }
 
 /// Asynchronously waits for the application to idle within a timeout on a background queue of the
@@ -240,12 +399,13 @@ public func GREYWaitForAppToIdle(
 
 private func GREYAssert(
   _ expression: @autoclosure () -> Bool,
-  _ reason: @autoclosure () -> String = "Generic EarlGrey Assertion Failed.",
+  _ reason: @autoclosure () -> String,
   _ details: @autoclosure () -> String,
-  file: StaticString = #file,
-  line: UInt = #line
+  api: String,
+  file: StaticString,
+  line: UInt
 ) {
-  guard greyWaitForAppToIdle(file: file, line: line) else {
+  guard greyWaitForAppToIdle(api: api, file: file, line: line) else {
     return
   }
   if !expression() {
@@ -257,6 +417,36 @@ private func GREYAssert(
       file: file,
       line: line)
   }
+}
+
+@available(iOS 13, *)
+private nonisolated(nonsending) func greyAssertAsync(
+  _ expression: @autoclosure () -> Bool,
+  _ reason: @autoclosure () -> String,
+  _ details: @autoclosure () -> String,
+  file: StaticString,
+  line: UInt
+) async {
+  warnIfMissingEarlGreyTrait(file: file, line: line)
+  do {
+    try await greyWaitForAppToIdleAsync()
+  } catch {
+    let errorDetails = String(describing: error)
+    await EarlGrey.handleAsyncFailureWithoutTraitCheck(
+      GREYFrameworkException(
+        name: kGREYTimeoutException,
+        reason: "EarlGrey timed out while waiting for the app to idle."),
+      details: errorDetails, file: file, line: line)
+    return
+  }
+  guard !expression() else { return }
+  let failureReason = reason()
+  let failureDetails = details()
+  await EarlGrey.handleAsyncFailureWithoutTraitCheck(
+    GREYFrameworkException(
+      name: kGREYAssertionFailedException,
+      reason: failureReason),
+    details: failureDetails, file: file, line: line)
 }
 
 /// Returns a proxy object that forwards class method calls to the remote class in the app process.
@@ -314,11 +504,15 @@ public struct EarlGrey {
     return invoked(file: file, line: line).selectElement(with: matcher)
   }
 
+  @available(*, noasync, message: "Use 'try await rotateInterface(to:)'")
   public static func rotateDevice(
     to orientation: UIDeviceOrientation,
     file: StaticString = #file,
     line: UInt = #line
   ) throws {
+    if rejectSynchronousCallInSwiftTesting("rotateDevice(to:)", file: file, line: line) {
+      return
+    }
     return try invoked(file: file, line: line).rotateDevice(to: orientation)
   }
 
@@ -344,10 +538,14 @@ public struct EarlGrey {
     }
   }
 
+  @available(*, noasync, message: "Use 'try await shakeDevice()'")
   public static func shakeDevice(
     file: StaticString = #file,
     line: UInt = #line
   ) throws {
+    if rejectSynchronousCallInSwiftTesting("shakeDevice()", file: file, line: line) {
+      return
+    }
     return try invoked(file: file, line: line).shakeDevice()
   }
 
@@ -373,7 +571,8 @@ public struct EarlGrey {
     file: StaticString = #file,
     line: UInt = #line
   ) {
-    return invoked(file: file, line: line).handle(exception, details: details)
+    warnIfMissingEarlGreyTrait(file: file, line: line)
+    handleWithoutTraitCheck(exception, details: details, file: file, line: line)
   }
 
   /// Handles an internal failure after the entry point has already checked for `.earlGrey`, so
@@ -385,14 +584,94 @@ public struct EarlGrey {
     file: StaticString,
     line: UInt
   ) {
+    if EarlGreySwiftTestingBridge.checker?.recordFailureIssueIfInSwiftTesting(
+      exception, details: details, file: "\(file)", line: line) == true
+    {
+      return
+    }
     EarlGreyImpl.invoked(fromFile: file.description, lineNumber: line)
       .handle(exception, details: details)
   }
 
+  private static func recordOrTerminateUncaughtAsyncException(
+    _ uncaughtException: NSException,
+    originalException: GREYFrameworkException,
+    details: String,
+    file: String,
+    line: UInt
+  ) {
+    if EarlGreySwiftTestingBridge.checker?.recordUncaughtExceptionIssueIfInSwiftTesting(
+      uncaughtException,
+      originalException: originalException,
+      details: details,
+      file: file,
+      line: line
+    ) == true {
+      return
+    }
+    fatalError(
+      "EarlGrey async failure raised uncaught NSException '\(uncaughtException.name.rawValue)' without an active XCTestCase: \(uncaughtException.reason ?? details)"
+    )
+  }
+
+  /// Handles a failing async assertion without allowing an Objective-C `NSException` to escape
+  /// across Swift concurrency frames or holding `MainActor` while XCTest failure handlers may wait
+  /// on `hostPort`.
+  internal static func handleAsyncFailureWithoutTraitCheck(
+    _ exception: GREYFrameworkException,
+    details: String,
+    file: StaticString,
+    line: UInt
+  ) async {
+    let filePath = file.description
+    if EarlGreySwiftTestingBridge.checker?.recordFailureIssueIfInSwiftTesting(
+      exception, details: details, file: filePath, line: line) == true
+    {
+      return
+    }
+    if EarlGreySwiftTestingBridge.checker?.isInSwiftTesting() == true {
+      // Preserve `@TaskLocal Test.current` across main-thread execution for `.earlGrey` tests.
+      let uncaughtException = await MainActor.run {
+        EarlGreyImpl.invoked(fromFile: filePath, lineNumber: line)
+          .__handleExceptionWithoutRaising(
+            exception, details: details, file: filePath, line: line)
+      }
+      if let uncaughtException {
+        recordOrTerminateUncaughtAsyncException(
+          uncaughtException, originalException: exception, details: details, file: filePath,
+          line: line)
+      }
+      return
+    }
+    let exceptionBox = UncheckedFailureBox(value: exception)
+    // Run XCTest handling directly on the main CFRunLoop outside `dispatch_get_main_queue()` so
+    // `hostPort` resolution can still drain the main queue when `_hostPort == 0`.
+    let uncaughtException = await withCheckedContinuation {
+      (continuation: CheckedContinuation<UncheckedFailureBox<NSException?>, Never>) in
+      let mainRunLoop = CFRunLoopGetMain()
+      CFRunLoopPerformBlock(mainRunLoop, CFRunLoopMode.commonModes.rawValue) {
+        let impl = EarlGreyImpl.invoked(fromFile: filePath, lineNumber: line)
+        let caught = impl.__handleExceptionWithoutRaising(
+          exceptionBox.value, details: details, file: filePath, line: line)
+        continuation.resume(returning: UncheckedFailureBox(value: caught))
+      }
+      CFRunLoopWakeUp(mainRunLoop)
+    }.value
+    if let uncaughtException {
+      recordOrTerminateUncaughtAsyncException(
+        uncaughtException, originalException: exception, details: details, file: filePath,
+        line: line)
+    }
+  }
+
+  @available(*, noasync, message: "Use 'try await dismissKeyboard()'")
   public static func dismissKeyboard(
     file: StaticString = #file,
     line: UInt = #line
   ) throws {
+    if rejectSynchronousCallInSwiftTesting("dismissKeyboard()", file: file, line: line) {
+      return
+    }
     try invoked(file: file, line: line).dismissKeyboard()
   }
 
@@ -412,10 +691,14 @@ public struct EarlGrey {
     }
   }
 
+  @available(*, noasync, message: "Use 'try await isKeyboardShown()'")
   public static func isKeyboardShown(
     file: StaticString = #file,
     line: UInt = #line
   ) throws -> Bool {
+    if rejectSynchronousCallInSwiftTesting("isKeyboardShown()", file: file, line: line) {
+      return false
+    }
     return try invoked(file: file, line: line).isKeyboardShown()
   }
 
@@ -437,12 +720,16 @@ public struct EarlGrey {
   }
 
   @available(iOS 11.0, *)
+  @available(*, noasync, message: "Use 'try await openDeepLinkURL(_:with:)'")
   public static func openDeepLinkURL(
     _ url: String,
     with application: XCUIApplication,
     file: StaticString = #file,
     line: UInt = #line
   ) throws {
+    if rejectSynchronousCallInSwiftTesting("openDeepLinkURL(_:with:)", file: file, line: line) {
+      return
+    }
     try invoked(file: file, line: line).openDeepLinkURL(url, with: application)
   }
 
@@ -487,14 +774,53 @@ public struct EarlGrey {
 }
 
 extension GREYInteraction {
-  @discardableResult public func assert(_ matcher: @autoclosure () -> GREYMatcher) -> Self {
+  @available(*, noasync, message: "Use 'try await assert(_:)'")
+  @discardableResult public func assert(
+    _ assertion: GREYAssertion,
+    file: StaticString = #file,
+    line: UInt = #line
+  ) -> Self {
+    if rejectSynchronousCallInSwiftTesting("assert(_:)", file: file, line: line) {
+      return self
+    }
+    return self.__assert(assertion)
+  }
+
+  @available(*, noasync, message: "Use 'try await assert(_:)'")
+  @discardableResult public func assert(
+    _ assertion: GREYAssertion,
+    error: NSErrorPointer,
+    file: StaticString = #file,
+    line: UInt = #line
+  ) -> Self {
+    if rejectSynchronousCallInSwiftTesting("assert(_:error:)", file: file, line: line) {
+      return self
+    }
+    return self.__assert(assertion, error: error)
+  }
+
+  @available(*, noasync, message: "Use 'try await assert(_:)'")
+  @discardableResult public func assert(
+    _ matcher: @autoclosure () -> GREYMatcher,
+    file: StaticString = #file,
+    line: UInt = #line
+  ) -> Self {
+    if rejectSynchronousCallInSwiftTesting("assert(_:)", file: file, line: line) {
+      return self
+    }
     return self.__assert(with: matcher())
   }
 
+  @available(*, noasync, message: "Use 'try await assert(_:)'")
   @discardableResult public func assert(
     _ matcher: @autoclosure () -> GREYMatcher,
-    error: NSErrorPointer
+    error: NSErrorPointer,
+    file: StaticString = #file,
+    line: UInt = #line
   ) -> Self {
+    if rejectSynchronousCallInSwiftTesting("assert(_:error:)", file: file, line: line) {
+      return self
+    }
     return self.__assert(with: matcher(), error: error)
   }
 
@@ -524,14 +850,28 @@ extension GREYInteraction {
     return try await self.__assert!(with: matcher())
   }
 
-  @discardableResult public func perform(_ action: GREYAction) -> Self {
+  @available(*, noasync, message: "Use 'try await perform(_:)'")
+  @discardableResult public func perform(
+    _ action: GREYAction,
+    file: StaticString = #file,
+    line: UInt = #line
+  ) -> Self {
+    if rejectSynchronousCallInSwiftTesting("perform(_:)", file: file, line: line) {
+      return self
+    }
     return self.__perform(action)
   }
 
+  @available(*, noasync, message: "Use 'try await perform(_:)'")
   @discardableResult public func perform(
     _ action: GREYAction,
-    error: NSErrorPointer
+    error: NSErrorPointer,
+    file: StaticString = #file,
+    line: UInt = #line
   ) -> Self {
+    if rejectSynchronousCallInSwiftTesting("perform(_:error:)", file: file, line: line) {
+      return self
+    }
     return self.__perform(action, error: error)
   }
 

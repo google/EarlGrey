@@ -169,7 +169,7 @@ GREY_EXTERN NSString *const kGREYAssertionErrorUserInfoKey;
  *
  * @return The provided GREYInteraction instance with a valid assertion.
  */
-- (instancetype)assert:(id<GREYAssertion>)assertion;
+- (instancetype)assert:(id<GREYAssertion>)assertion NS_REFINED_FOR_SWIFT;
 
 /**
  * Performs an @c assertion on the selected UI element with an error set on failure.
@@ -181,7 +181,7 @@ GREY_EXTERN NSString *const kGREYAssertionErrorUserInfoKey;
  *         populated on failure.
  */
 - (instancetype)assert:(id<GREYAssertion>)assertion
-                 error:(__autoreleasing NSError **)error NS_SWIFT_NOTHROW;
+                 error:(__autoreleasing NSError **)error NS_SWIFT_NOTHROW NS_REFINED_FOR_SWIFT;
 
 /**
  * Performs an assertion that evaluates @c matcher on the selected UI element.
