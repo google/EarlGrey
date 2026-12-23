@@ -30,6 +30,17 @@ NS_ASSUME_NONNULL_BEGIN
  */
 + (void)grey_checkAndInvokeHostApplicationCrashHandler;
 
+/**
+ * @return The total number of issues recorded on @c XCTestCase instances on the current thread.
+ */
++ (NSUInteger)grey_recordedIssueCount;
+
+/**
+ * Executes @c block while ensuring @c continueAfterFailure = @c NO does not abort execution inside
+ * swizzled @c XCTestCase issue-recording methods on the current thread.
+ */
++ (void)grey_performWithoutRecordIssueInterruption:(void (^)(void))block;
+
 @end
 
 NS_ASSUME_NONNULL_END

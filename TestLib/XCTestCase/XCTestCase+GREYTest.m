@@ -45,6 +45,12 @@ static uint16_t gHostApplicationPortForLastCrash;
 /** The failure count within a test case. */
 static NSUInteger gFailureCount;
 
+/** Thread-local count of recorded XCTest issues on the current thread. */
+static __thread NSUInteger gRecordedIssueCount;
+
+/** Thread-local recursion depth for suppressing @c continueAfterFailure interruption. */
+static __thread NSInteger gSuppressRecordIssueInterruptionDepth;
+
 // Extern constants.
 NSString *const kGREYXCTestCaseInstanceWillSetUp = @"GREYXCTestCaseInstanceWillSetUp";
 NSString *const kGREYXCTestCaseInstanceDidSetUp = @"GREYXCTestCaseInstanceDidSetUp";
@@ -225,18 +231,35 @@ static void SwizzleTearDownWithCompletionHandler(Class klass) {
   return [gExecutingTestCaseStack lastObject];
 }
 
-- (void)grey_recordIssue:(XCTIssue *)issue {
-  [self grey_setStatus:kGREYXCTestCaseStatusFailed];
-  INVOKE_ORIGINAL_IMP1(void, @selector(grey_recordIssue:), issue);
++ (NSUInteger)grey_recordedIssueCount {
+  return gRecordedIssueCount;
 }
 
-- (void)grey_recordFailureWithDescription:(NSString *)description
-                                   inFile:(NSString *)filePath
-                                   atLine:(NSUInteger)lineNumber
-                                 expected:(BOOL)expected {
++ (void)grey_performWithoutRecordIssueInterruption:(void (^)(void))block {
+  gSuppressRecordIssueInterruptionDepth++;
+  @try {
+    block();
+  } @finally {
+    gSuppressRecordIssueInterruptionDepth--;
+  }
+}
+
+- (void)grey_recordIssue:(XCTIssue *)issue {
+  gRecordedIssueCount++;
   [self grey_setStatus:kGREYXCTestCaseStatusFailed];
-  INVOKE_ORIGINAL_IMP4(void, @selector(grey_recordFailureWithDescription:inFile:atLine:expected:),
-                       description, filePath, lineNumber, expected);
+  BOOL originalContinueAfterFailure = self.continueAfterFailure;
+  BOOL suppressInterruption =
+      gSuppressRecordIssueInterruptionDepth > 0 && !originalContinueAfterFailure;
+  if (suppressInterruption) {
+    self.continueAfterFailure = YES;
+  }
+  @try {
+    INVOKE_ORIGINAL_IMP1(void, @selector(grey_recordIssue:), issue);
+  } @finally {
+    if (suppressInterruption) {
+      self.continueAfterFailure = originalContinueAfterFailure;
+    }
+  }
 }
 
 - (NSString *)grey_testMethodName {

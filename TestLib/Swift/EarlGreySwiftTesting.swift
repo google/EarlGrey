@@ -44,6 +44,15 @@
   }
 
   @available(iOS 13, *)
+  private func recordSwiftTestingIssue(_ comment: Comment, file: String, line: UInt) {
+    if let location = greySwiftTestingSourceLocation(file: file, line: line) {
+      Issue.record(comment, sourceLocation: location)
+    } else {
+      Issue.record(comment)
+    }
+  }
+
+  @available(iOS 13, *)
   @objc(GREYSwiftTestingTraitChecker)
   internal final class GREYSwiftTestingTraitChecker: NSObject, GREYSwiftTestingTraitChecking {
     @objc static func warnIfMissingEarlGreyTrait(file: String, line: UInt) {
@@ -53,12 +62,76 @@
         }
         let message: Comment =
           "EarlGrey called inside Swift Testing without @Suite(.earlGrey) or @Test(.earlGrey); add .earlGrey to configure failure handling, host crash checks, and serialized execution."
-        if let location = greySwiftTestingSourceLocation(file: file, line: line) {
-          Issue.record(message, sourceLocation: location)
-        } else {
-          Issue.record(message)
-        }
+        recordSwiftTestingIssue(message, file: file, line: line)
       }
+    }
+
+    @objc static func recordSynchronousCallIssue(api: String, file: String, line: UInt) -> Bool {
+      guard #available(iOS 16.0, tvOS 16.0, macOS 15.0, *), Test.current != nil else {
+        return false
+      }
+      let message = Comment(
+        rawValue:
+          "Synchronous EarlGrey \(api) cannot run inside Swift Testing: it spins the caller's run loop, which never finishes on the main actor and crashes off the main thread. Call the async equivalent with 'await' instead."
+      )
+      recordSwiftTestingIssue(message, file: file, line: line)
+      return true
+    }
+
+    @objc static func isInSwiftTesting() -> Bool {
+      guard #available(iOS 16.0, tvOS 16.0, macOS 15.0, *) else {
+        return false
+      }
+      return Test.current != nil
+    }
+
+    @objc static func recordFailureIssueIfInSwiftTesting(
+      _ exception: GREYFrameworkException,
+      details: String,
+      file: String,
+      line: UInt
+    ) -> Bool {
+      guard #available(iOS 16.0, tvOS 16.0, macOS 15.0, *),
+        Test.current != nil,
+        !EarlGreySwiftTestingScope.isActive
+      else {
+        return false
+      }
+      let handler = GREYSwiftTestingFailureHandler()
+      handler.setInvocationFile(file, andInvocationLine: line)
+      handler.handle(exception, details: details)
+      return true
+    }
+
+    @objc static func recordUncaughtExceptionIssueIfInSwiftTesting(
+      _ caughtException: NSException,
+      originalException: GREYFrameworkException,
+      details: String,
+      file: String,
+      line: UInt
+    ) -> Bool {
+      guard #available(iOS 16.0, tvOS 16.0, macOS 15.0, *), Test.current != nil else {
+        return false
+      }
+      var messageParts: [String] = []
+      if let reason = originalException.reason, !reason.isEmpty {
+        messageParts.append(reason)
+      } else if !originalException.name.rawValue.isEmpty {
+        messageParts.append(originalException.name.rawValue)
+      }
+      if !details.isEmpty {
+        messageParts.append(details)
+      }
+      let caughtSummary = [caughtException.name.rawValue, caughtException.reason ?? ""]
+        .filter { !$0.isEmpty }
+        .joined(separator: ": ")
+      if !caughtSummary.isEmpty {
+        messageParts.append("Uncaught NSException: \(caughtSummary)")
+      }
+      let message =
+        messageParts.isEmpty ? "EarlGrey assertion failed." : messageParts.joined(separator: "\n")
+      recordSwiftTestingIssue(Comment(rawValue: message), file: file, line: line)
+      return true
     }
   }
 
@@ -86,12 +159,38 @@
         return (fileName, lineNumber)
       }()
 
-      let log = defaultFailureHandler.formattedLog(for: exception, details: details)
-      if let location = greySwiftTestingSourceLocation(file: capturedFile, line: capturedLine) {
-        Issue.record(Comment(rawValue: log), sourceLocation: location)
-      } else {
-        Issue.record(Comment(rawValue: log))
+      let formattedException = Self.exceptionForActiveHost(exception)
+      let log = defaultFailureHandler.formattedLog(for: formattedException, details: details)
+      recordSwiftTestingIssue(Comment(rawValue: log), file: capturedFile, line: capturedLine)
+    }
+
+    private static func exceptionForActiveHost(
+      _ exception: GREYFrameworkException
+    ) -> GREYFrameworkException {
+      var userInfo = exception.userInfo ?? [:]
+      let needsScreenshots = userInfo[kErrorDetailAppScreenshotsKey] == nil
+      let needsHierarchy = userInfo[kErrorDetailAppUIHierarchyKey] == nil
+      guard needsScreenshots || needsHierarchy else {
+        return exception
       }
+      // `GREYDefaultFailureHandler.formattedLog` calls the `GREYFailureScreenshotter` and
+      // `GREYElementHierarchy` eDO stubs when these keys are missing, which wait on and assert
+      // a launched `AppFramework` host
+      // (`GREYTestApplicationDistantObject.sharedInstance.hostPort`).
+      guard !GREYTestApplicationDistantObject.sharedInstance.hostActiveWithAppComponent else {
+        return exception
+      }
+      if needsScreenshots {
+        userInfo[kErrorDetailAppScreenshotsKey] = [:]
+      }
+      if needsHierarchy {
+        userInfo[kErrorDetailAppUIHierarchyKey] = ""
+      }
+      return GREYFrameworkException(
+        name: exception.name,
+        reason: exception.reason,
+        userInfo: userInfo
+      )
     }
   }
 
